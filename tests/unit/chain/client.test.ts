@@ -8,11 +8,12 @@ import {
   ChainValidationError,
   DataAlreadyRegisteredError,
   DataNotRegisteredError,
+  ReceiptTimeoutError,
   SignerRequiredError,
 } from '../../../src/chain/errors.js';
 import { DataStatus } from '../../../src/chain/types.js';
 import type { Address, Hex, ChainSigner } from '../../../src/chain/types.js';
-import { encodeAbiParameters, encodeEventTopics, getAddress, type AbiEvent } from 'viem';
+import { encodeAbiParameters, encodeEventTopics, getAddress, toFunctionSelector, type AbiEvent } from 'viem';
 import { DATA_PROVENANCE_ABI } from '../../../src/chain/abi.js';
 import { BASE_SEPOLIA } from '../../../src/chain/constants.js';
 
@@ -2254,6 +2255,158 @@ describe('ChainClient', () => {
 
         expect(result.count).toBe(2);
       });
+    });
+  });
+
+  describe('setStorageRef', () => {
+    const STORAGE_REF = 'cd'.repeat(32);
+    const STORAGE_REF_0X: Hex = `0x${STORAGE_REF}`;
+    let sendTransaction: ReturnType<typeof vi.fn<[unknown], Promise<Hex>>>;
+    let client: ChainClient;
+
+    beforeEach(() => {
+      sendTransaction = vi.fn<[unknown], Promise<Hex>>().mockResolvedValue(MOCK_TX_HASH);
+      client = new ChainClient({
+        chain: 'base-sepolia',
+        signer: { ...createMockSigner(), sendTransaction },
+      });
+    });
+
+    /** A successful receipt carrying the given logs */
+    const receipt = (logs: unknown[]) =>
+      mockWaitForTransactionReceipt.mockResolvedValueOnce({
+        status: 'success',
+        logs,
+        blockNumber: BigInt(108),
+        gasUsed: BigInt(47000),
+      });
+
+    it('should throw SignerRequiredError without signer', async () => {
+      const readOnly = new ChainClient({ chain: 'base-sepolia' });
+      await expect(readOnly.setStorageRef(SAMPLE_HASH, STORAGE_REF)).rejects.toThrow(SignerRequiredError);
+    });
+
+    it('should link a storage reference to an existing record', async () => {
+      receipt(eventLogs('StorageRefLinked'));
+
+      const result = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF);
+
+      expect(result.txHash).toBe(MOCK_TX_HASH);
+      expect(result.blockNumber).toBe(108);
+      expect(result.gasUsed).toBe(BigInt(47000));
+      expect(result.explorerUrl).toContain(MOCK_TX_HASH);
+      expect(result.dataHash).toBe(SAMPLE_HASH_0X);
+      expect(result.storageRef).toBe(STORAGE_REF_0X);
+    });
+
+    it('should send the contract\'s setStorageRef(bytes32,bytes32) to the contract, on the preset\'s chain', async () => {
+      receipt(eventLogs('StorageRefLinked'));
+
+      await client.setStorageRef(SAMPLE_HASH, STORAGE_REF);
+
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+      expect(sendTransaction).toHaveBeenCalledWith({
+        to: BASE_SEPOLIA.contractAddress,
+        data: `${toFunctionSelector('setStorageRef(bytes32,bytes32)')}${SAMPLE_HASH}${STORAGE_REF}`,
+        chainId: 84532,
+      });
+    });
+
+    it('should accept a 0x-prefixed hash and storage ref', async () => {
+      receipt(eventLogs('StorageRefLinked'));
+
+      const result = await client.setStorageRef(SAMPLE_HASH_0X, STORAGE_REF_0X);
+
+      expect(result.dataHash).toBe(SAMPLE_HASH_0X);
+      expect(result.storageRef).toBe(STORAGE_REF_0X);
+    });
+
+    // Refused locally: no RPC read, no chain check, nothing sent. Contract source:
+    // "Invalid storage ref" (zero) and "Storage ref cannot equal data hash".
+    it.each<[string, string, RegExp]>([
+      ['the zero storage ref', ZERO_HASH, /storageRef.*zero/],
+      ['a storage ref equal to the data hash', SAMPLE_HASH_0X.toUpperCase().replace('0X', '0x'), /storageRef.*differ/],
+      ['an encrypted (128-hex) Swarm reference', 'cd'.repeat(64), /encrypted.*bytes32/],
+      ['a malformed storage ref', 'not-a-valid-hash', /Invalid data hash/],
+    ])('should refuse %s before any network call', async (_name, storageRef, pattern) => {
+      const error = await client.setStorageRef(SAMPLE_HASH, storageRef).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ChainValidationError);
+      expect((error as Error).message).toMatch(pattern);
+      expect(mockReadContract).not.toHaveBeenCalled();
+      expect(mockGetChainId).not.toHaveBeenCalled();
+      expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('should refuse when the RPC is on another chain, before sending', async () => {
+      mockGetChainId.mockResolvedValue(8453);
+
+      const error = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ChainConfigurationError);
+      expect((error as Error).message).toMatch(/RPC is on chain 8453.*chain 84532/);
+      expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('should refuse when the signer is on another chain, before sending', async () => {
+      const onMainnet = new ChainClient({
+        chain: 'base-sepolia',
+        signer: { ...createMockSigner(), getChainId: () => Promise.resolve(1), sendTransaction },
+      });
+
+      const error = await onMainnet.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ChainConfigurationError);
+      expect((error as Error).message).toMatch(/signer is on chain 1/);
+      expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to write to an address without contract code', async () => {
+      mockGetBytecode.mockResolvedValue(undefined);
+
+      const error = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ChainConfigurationError);
+      expect((error as Error).message).toMatch(/No contract code/);
+      expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('should throw, with the tx hash, when the receipt has no StorageRefLinked event', async () => {
+      // Another event of the contract does not confirm this write
+      receipt(eventLogs('DataRegistered'));
+
+      const error = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ChainTransactionError);
+      expect((error as ChainTransactionError).txHash).toBe(MOCK_TX_HASH);
+      expect((error as Error).message).toMatch(/0 of 1 expected StorageRefLinked/);
+    });
+
+    it('should not count a StorageRefLinked event from another address', async () => {
+      receipt(eventLogs('StorageRefLinked', 1, '0x9999999999999999999999999999999999999999'));
+
+      await expect(client.setStorageRef(SAMPLE_HASH, STORAGE_REF)).rejects.toThrow(ChainTransactionError);
+    });
+
+    it('should throw on reverted transaction', async () => {
+      mockWaitForTransactionReceipt.mockResolvedValueOnce({
+        status: 'reverted',
+        logs: [],
+        blockNumber: BigInt(108),
+        gasUsed: BigInt(47000),
+      });
+
+      await expect(client.setStorageRef(SAMPLE_HASH, STORAGE_REF)).rejects.toThrow('Transaction reverted');
+    });
+
+    it('should keep the tx hash and the event to wait for when the receipt times out', async () => {
+      mockWaitForTransactionReceipt.mockRejectedValueOnce(new Error('Timed out while waiting for transaction'));
+
+      const error = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ReceiptTimeoutError);
+      expect((error as ReceiptTimeoutError).txHash).toBe(MOCK_TX_HASH);
+      expect((error as ReceiptTimeoutError).expected).toEqual({ event: 'StorageRefLinked' });
     });
   });
 });

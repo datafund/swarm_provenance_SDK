@@ -270,6 +270,13 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   all-uppercase input comes back in lowercase. (#123)
 - `getProvenanceChainResult()` is new. It says whether `maxDepth` cut the lineage off. (#123)
 - `DataAlreadyRegisteredError` gains `ownedBySigner`. (#123)
+- `ChainClient.setStorageRef()` is new. It links a storage reference to a hash that is already
+  registered (the contract's `setStorageRef`: owner only, set once). Like the other writes, it
+  checks the chain and the contract first and succeeds only when the contract's
+  `StorageRefLinked` event is in the receipt. Its result type `StorageRefResult` is exported
+  from `@datafund/swarm-provenance/chain`.
+- The embedded contract ABI gains `setStorageRef` and `storageRefToDataHash`. It now has every
+  function and event of the contract's published ABI, and a unit test compares the two.
 
 ### Errors and retries
 

@@ -495,6 +495,23 @@ export const DATA_PROVENANCE_ABI = [
   {
     inputs: [
       { internalType: 'bytes32', name: '_dataHash', type: 'bytes32' },
+      { internalType: 'bytes32', name: '_storageRef', type: 'bytes32' },
+    ],
+    name: 'setStorageRef',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [{ internalType: 'bytes32', name: '', type: 'bytes32' }],
+    name: 'storageRefToDataHash',
+    outputs: [{ internalType: 'bytes32', name: '', type: 'bytes32' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [
+      { internalType: 'bytes32', name: '_dataHash', type: 'bytes32' },
       { internalType: 'address', name: '_newOwner', type: 'address' },
     ],
     name: 'transferDataOwnership',
