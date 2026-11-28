@@ -407,6 +407,10 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   USDC on Base mainnet, and that a config needs `network: 'base'` and a small `maxAmount` to pay
   there. The x402 server and browser examples now use the staging gateway (Base Sepolia, test
   USDC). (#221)
+- The `IDEMPOTENCY_KEY_SETTLED_PENDING` error message, the `PaymentOutcomeError` doc comment and
+  `docs/api.md` say that refunds should not be expected, as the README does. They no longer
+  mention asking for a refund. The error code and type are unchanged, and a unit test keeps the
+  wording in step with the README.
 
 ### CI and repository
 

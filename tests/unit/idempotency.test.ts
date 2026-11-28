@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createWalletClient, http, publicActions } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -521,6 +522,19 @@ describe('retry codes: same key, new authorization', () => {
   });
 });
 
+/** The README's stated position on refunds, which the SDK's own text repeats */
+const REFUND_POSITION = 'refunds should not be expected';
+
+/** A file of this repository as one line of text: comment and line wrapping cannot split a phrase */
+const repoText = (path: string): string =>
+  readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replace(/\s*\n\s*(?:\*\s+)?/g, ' ');
+
+/** Paths of the files under a folder of this repository */
+const sourceFiles = (dir: string): string[] =>
+  readdirSync(new URL(`../../${dir}`, import.meta.url), { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? sourceFiles(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`],
+  );
+
 describe('stop codes: never retried, identifiers surfaced', () => {
   it('SETTLEMENT_UNKNOWN surfaces the authorization nonce', async () => {
     const nonce = '0x' + '5'.repeat(64);
@@ -560,6 +574,39 @@ describe('stop codes: never retried, identifiers surfaced', () => {
     expect((error as PaymentOutcomeError).outcome).toBe('settled_not_delivered');
     expect((error as PaymentOutcomeError).payment?.transaction).toBe('0xfeed');
     expect((error as Error).message).toMatch(/was paid \(transaction 0xfeed\).*Contact the gateway operator/);
+  });
+
+  // The README's position: "refunds should not be expected". The SDK's own
+  // text says the same and never offers one.
+  it('SETTLED_PENDING offers no refund: it says what the README says', async () => {
+    paidAnswers = [
+      {
+        status: 409,
+        headers: { 'X-Payment-Transaction': '0xfeed' },
+        body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid, no result.', transaction: '0xfeed' }),
+      },
+    ];
+    const error = await client().upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PaymentOutcomeError);
+    expect((error as PaymentOutcomeError).code).toBe('IDEMPOTENCY_KEY_SETTLED_PENDING');
+    expect(repoText('README.md')).toContain(REFUND_POSITION);
+    expect((error as Error).message).toContain(`Contact the gateway operator for the result; ${REFUND_POSITION}.`);
+    expect((error as Error).message).not.toMatch(/\b(or|for) a refund\b/i);
+  });
+
+  it('the SDK source and the API reference mention a refund only to say none should be expected', () => {
+    const files = [...sourceFiles('src'), 'docs/api.md'];
+    expect(files).toContain('src/client.ts');
+    expect(files).toContain('src/errors.ts');
+
+    const otherMentions = files.flatMap((file) =>
+      // Without the stated position, no mention of a refund is left
+      [...repoText(file).replace(new RegExp(REFUND_POSITION, 'gi'), '').matchAll(/.{0,60}refund.{0,20}/gi)].map(
+        (match) => `${file}: ${match[0]}`,
+      ),
+    );
+    expect(otherMentions).toEqual([]);
   });
 
   it('the gateway\'s "unknown" transaction placeholder is not reported as a transaction', async () => {

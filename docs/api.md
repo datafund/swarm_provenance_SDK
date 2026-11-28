@@ -733,7 +733,7 @@ class PaymentOutcomeError extends PaymentError {
 | Code | `outcome` | Meaning |
 |------|-----------|---------|
 | `IDEMPOTENCY_KEY_SETTLEMENT_UNKNOWN` | `'unknown'` | The payment may or may not have been collected. Check `payment.nonce` on chain before paying again |
-| `IDEMPOTENCY_KEY_SETTLED_PENDING` | `'settled_not_delivered'` | The first attempt was paid (`payment.transaction`) and its result is not available. Ask the gateway operator for the result or a refund |
+| `IDEMPOTENCY_KEY_SETTLED_PENDING` | `'settled_not_delivered'` | The first attempt was paid (`payment.transaction`) and its result is not available. Ask the gateway operator for the result; refunds should not be expected |
 | `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` | `'delivered'` | The first attempt succeeded and was paid once, but the gateway kept no copy of its response. Do not pay again |
 
 ### StampError

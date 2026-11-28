@@ -1505,7 +1505,7 @@ function outcomeMessage(outcome: PaymentOutcomeError['outcome'], payment: Paymen
     case 'settled_not_delivered':
       return `The first attempt was paid${
         payment.transaction ? ` (transaction ${payment.transaction})` : ''
-      } but its result is not available. Contact the gateway operator for the result or a refund.`;
+      } but its result is not available. Contact the gateway operator for the result; refunds should not be expected.`;
     case 'delivered':
       return `The first attempt succeeded and was paid once${
         payment.transaction ? ` (transaction ${payment.transaction})` : ''
