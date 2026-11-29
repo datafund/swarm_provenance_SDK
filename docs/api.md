@@ -702,14 +702,16 @@ nothing was signed or paid. `refusals` lists each refused option with its reason
 causes are:
 
 - The payment broke the payment policy, or `onBeforePayment` vetoed it.
-- No offered option is on the configured network. The message then also names the gateway's
-  network and the setting to change (#226): for `'base'` (Base mainnet, `eip155:8453`, real
-  USDC), `payment.network: 'base'` and `payment.maxAmount` (required on mainnet), with a pointer
-  to the staging gateway (Base Sepolia, test USDC); for `'base-sepolia'`,
-  `payment.network: 'base-sepolia'`; for another network, `payment.network` and
-  `payment.v1Network`. The gateway's network is named only when it is well formed (`networkName()`)
-  and in its x402 version's form (a v1 name in a v1 offer, a CAIP-2 ID in a v2 offer); at most 3
-  networks, in the order offered. No hint is added when an offer is on the configured network.
+- No offered option is on the configured network. With a plain Base or Base Sepolia config
+  (`payment.network` `'base'` or `'base-sepolia'`, or its CAIP-2 ID; no `asset`, `assetDecimals`
+  or `assetDomain`; `v1Network` unset or the network's own name), the message then also names
+  the other Base network when an offer is on it in its x402 version's form (a v1 name in a v1
+  offer, a CAIP-2 ID in a v2 offer), and the setting to change (#226): for `'base'` (Base mainnet,
+  `eip155:8453`, real USDC), `payment.network: 'base'` and `payment.maxAmount` (required on
+  mainnet), with a pointer to the staging gateway (Base Sepolia, test USDC); for
+  `'base-sepolia'`, `payment.network: 'base-sepolia'`. So it names at most one network. There is
+  no hint when any offer is on the configured network in its version's form, for any other
+  network, or with any other config. Offered networks are read through `networkName()`.
 - The 402 response carries no readable payment requirements. `refusals` is empty.
 - The signature was declined in the wallet (#112). This covers EIP-1193 code `4001`, viem's
   `UserRejectedRequestError`, and an ethers v6 error with code `ACTION_REJECTED` (#166),

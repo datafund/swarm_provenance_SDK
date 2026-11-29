@@ -152,6 +152,8 @@ export interface PaymentPolicy {
   payTo: ReadonlySet<string> | undefined;
   maxTimeoutSeconds: number;
   onBeforePayment: X402PaymentConfig['onBeforePayment'];
+  /** Base or Base Sepolia with its own USDC and v1 name: the only configs a network hint suits (#226) */
+  plainBase: boolean;
 }
 
 /**
@@ -240,6 +242,11 @@ export function resolvePaymentPolicy(config: X402PaymentConfig): PaymentPolicy {
     payTo,
     maxTimeoutSeconds,
     onBeforePayment: config.onBeforePayment,
+    plainBase:
+      NETWORK_BY_ID.get(network)?.name === v1Network &&
+      config.asset === undefined &&
+      config.assetDecimals === undefined &&
+      config.assetDomain === undefined,
   };
 }
 
@@ -645,50 +652,42 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
 const STAGING_GATEWAY_URL = 'https://provenance-gateway.dev.datafund.io';
 
 /**
- * When no offered option is on the configured network, the setting to change
- * (#226); undefined otherwise. Message only: it changes nothing about what is
- * paid. Offered networks go through networkName(), so v1 names and v2 CAIP-2
- * IDs read alike and malformed gateway values are left out. Networks are named
- * in the order offered, at most 3.
+ * The setting to change when a 402 offers only the other Base network (#226);
+ * undefined otherwise. Message only: it changes nothing about what is paid.
+ * Given only for a plain Base or Base Sepolia config (policy.plainBase), where
+ * following it as written gets past this refusal. Offers count only in their
+ * version's form (v1 name, v2 CAIP-2), as checkPaymentRequest compares them,
+ * and only through networkName(): gateway values are untrusted.
  */
 function networkMismatchHint(
   refusals: ReadonlyArray<{ request: PaymentRequest }>,
   policy: PaymentPolicy
 ): string | undefined {
-  const configuredName = policy.networkByVersion.get(1);
-  const configuredId = policy.networkByVersion.get(2);
-  // Only offers in their version's form (v1 name, v2 CAIP-2), as checkPaymentRequest
-  // compares them: any other would stay refused whatever payment.network says
-  const offered = [
-    ...new Set(
-      refusals
-        .filter(({ request }) => (request.x402Version === 1 ? V1_NAME : request.x402Version === 2 ? CAIP2 : undefined)?.test(request.network))
-        .map(({ request }) => networkName(request.network, policy))
-        .filter((n): n is string => n !== undefined)
-    ),
-  ];
-  if (offered.length === 0 || offered.includes(configuredName!)) return undefined;
+  if (!policy.plainBase) return undefined;
+  // An offer on the configured network was refused for another reason
+  if (refusals.some(({ request }) => request.network === policy.networkByVersion.get(request.x402Version))) return undefined;
 
-  const configured = `payment.network is '${configuredName}' (${configuredId})`;
-  return offered
-    .slice(0, 3)
-    .map((name) => {
-      if (name === 'base') {
-        return (
-          `This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); ${configured}. ` +
-          `To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). ` +
-          `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia`
-        );
-      }
-      if (name === 'base-sepolia') {
-        return (
-          `This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); ${configured}. ` +
-          `To pay there, set payment.network: 'base-sepolia'`
-        );
-      }
-      return `This gateway asks for payment on '${name}'; ${configured}. To pay there, set payment.network and payment.v1Network to that network`;
-    })
-    .join('. ') + '.';
+  const configuredName = policy.networkByVersion.get(1);
+  const configured = `payment.network is '${configuredName}' (${policy.networkByVersion.get(2)})`;
+  const offered = new Set(
+    refusals
+      .filter(({ request }) => (request.x402Version === 1 ? V1_NAME : request.x402Version === 2 ? CAIP2 : undefined)?.test(request.network))
+      .map(({ request }) => networkName(request.network, policy))
+  );
+  if (configuredName === 'base-sepolia' && offered.has('base')) {
+    return (
+      `This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); ${configured}. ` +
+      `To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). ` +
+      `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia.`
+    );
+  }
+  if (configuredName === 'base' && offered.has('base-sepolia')) {
+    return (
+      `This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); ${configured}. ` +
+      `To pay there, set payment.network: 'base-sepolia'.`
+    );
+  }
+  return undefined;
 }
 
 /**

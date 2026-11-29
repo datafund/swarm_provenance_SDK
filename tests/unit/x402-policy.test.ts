@@ -1367,6 +1367,8 @@ describe('a network mismatch names the setting to change (#226)', () => {
     extra: { name: 'USDC', version: '2' },
     ...overrides,
   });
+  const baseV1 = () => requirement({ network: 'base', asset: USDC_BASE, extra: USD_COIN });
+  const baseV2 = () => v2({ network: 'eip155:8453', asset: USDC_BASE, extra: USD_COIN });
   const refusal = async (payment: Partial<X402PaymentConfig> = {}): Promise<PaymentRefusedError> => {
     const error = await client(payment).upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(PaymentRefusedError);
@@ -1376,16 +1378,17 @@ describe('a network mismatch names the setting to change (#226)', () => {
   };
 
   it.each([
-    ['x402 v1', 1, requirement({ network: 'base', asset: USDC_BASE, extra: USD_COIN })],
-    ['x402 v2', 2, v2({ network: 'eip155:8453', asset: USDC_BASE, extra: USD_COIN })],
+    ['x402 v1', 1, baseV1()],
+    ['x402 v2', 2, baseV2()],
   ] as const)('default config against a Base mainnet gateway (%s): set network base and maxAmount', async (_name, version, option) => {
     protocol = version;
     accepts = [option];
     const error = await refusal();
-    expect(error.message).toContain("This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC)");
-    expect(error.message).toContain("payment.network is 'base-sepolia' (eip155:84532)");
-    expect(error.message).toContain("set payment.network: 'base' and payment.maxAmount (required on mainnet)");
-    expect(error.message).toContain(`The staging gateway ${STAGING} takes test USDC on Base Sepolia`);
+    expect(error.message).toContain(
+      "This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); payment.network is 'base-sepolia' (eip155:84532). " +
+        "To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). " +
+        `The staging gateway ${STAGING} takes test USDC on Base Sepolia.`,
+    );
     // No spending value is suggested
     expect(error.message).not.toMatch(/e\.g\./);
     expect(error.refusals).toHaveLength(1);
@@ -1398,22 +1401,71 @@ describe('a network mismatch names the setting to change (#226)', () => {
     protocol = version;
     accepts = [option];
     const error = await refusal({ network: 'base', maxAmount: '0.05' });
-    expect(error.message).toContain("This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC)");
-    expect(error.message).toContain("payment.network is 'base' (eip155:8453)");
-    expect(error.message).toContain("To pay there, set payment.network: 'base-sepolia'.");
+    expect(error.message).toContain(
+      "This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); payment.network is 'base' (eip155:8453). " +
+        "To pay there, set payment.network: 'base-sepolia'.",
+    );
     expect(error.message).not.toContain('required on mainnet');
   });
 
-  it('another network gets the generic setting, not a Base hint', async () => {
+  // Following the hint as written must get past the refusal: apply it to the same 402
+  it.each([
+    ['v1, default config, base offered', 1, {}, () => [baseV1()]],
+    ['v2, default config, base offered', 2, {}, () => [baseV2()]],
+    ["v1, network 'base', base-sepolia offered", 1, { network: 'base', maxAmount: '0.05' }, () => [requirement()]],
+    ["v2, network 'base', base-sepolia offered", 2, { network: 'base', maxAmount: '0.05' }, () => [v2()]],
+    ['v1, default config, polygon and base offered', 1, {}, () => [requirement({ network: 'polygon' }), baseV1()]],
+    ['v2, default config, eip155:137 and base offered', 2, {}, () => [v2({ network: 'eip155:137' }), baseV2()]],
+  ] as const)('the hint, followed, pays: %s', async (_name, version, payment, offers) => {
+    protocol = version;
+    accepts = offers();
+    const error = await refusal(payment as Partial<X402PaymentConfig>);
+    const network = /set payment\.network: '([-a-z]+)'/.exec(error.message)?.[1];
+    expect(network).toBeDefined();
+    const hinted: Partial<X402PaymentConfig> = { ...(payment as Partial<X402PaymentConfig>), network: network as 'base' | 'base-sepolia' };
+    if (error.message.includes('and payment.maxAmount')) hinted.maxAmount = '1';
+    seen = [];
+    accepts = offers();
+    await client(hinted).upload('hello', { stampId: STAMP });
+    expect(payments()).toBe(1);
+  });
+
+  it('a custom configured network with a Base offer: no hint, the message as before', async () => {
+    accepts = [baseV1()];
+    const error = await refusal({
+      network: 'eip155:137',
+      v1Network: 'polygon',
+      asset: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+      assetDecimals: 6,
+      assetDomain: USD_COIN,
+      maxAmount: '0.05',
+    });
+    expect(error.message).toBe(
+      `Payment refused before signing: 10000 on base to ${GATEWAY_PAYTO}: network "base" is not the configured x402 v1 network "polygon"`,
+    );
+  });
+
+  it('a custom asset on Base Sepolia gets no hint either', async () => {
+    accepts = [baseV1()];
+    const error = await refusal({ asset: USDC_SEPOLIA, assetDecimals: 6, assetDomain: { name: 'USDC', version: '2' }, maxAmount: '1' });
+    expect(error.message).not.toContain('asks for payment on');
+  });
+
+  it('another network only (polygon) gets no hint', async () => {
     accepts = [requirement({ network: 'polygon' })];
     const error = await refusal();
-    expect(error.message).toContain("This gateway asks for payment on 'polygon'; payment.network is 'base-sepolia' (eip155:84532)");
-    expect(error.message).toContain('set payment.network and payment.v1Network to that network');
-    expect(error.message).not.toContain('real USDC');
+    expect(error.message).not.toContain('asks for payment on');
+  });
+
+  it('a configured v1Network longer than 32 characters offered back gets no hint', async () => {
+    const long = 'a'.repeat(40);
+    accepts = [requirement({ network: long }), baseV1()];
+    const error = await refusal({ network: 'eip155:137', v1Network: long, maxAmount: '1' });
+    expect(error.message).not.toContain('asks for payment on');
   });
 
   it('no hint when an option is on the configured network but fails another check', async () => {
-    accepts = [requirement({ network: 'base', asset: USDC_BASE, extra: USD_COIN }), requirement({ maxAmountRequired: '1000001' })];
+    accepts = [baseV1(), requirement({ maxAmountRequired: '1000001' })];
     const error = await refusal();
     expect(error.message).toMatch(/exceeds maxAmount 1/);
     expect(error.message).not.toContain('asks for payment on');
@@ -1427,43 +1479,6 @@ describe('a network mismatch names the setting to change (#226)', () => {
     accepts = [option];
     const error = await refusal();
     expect(error.message).not.toContain('asks for payment on');
-  });
-
-  it('names every offered network in the order offered', async () => {
-    accepts = [
-      requirement({ network: 'base', asset: USDC_BASE, extra: USD_COIN }),
-      requirement({ network: 'polygon' }),
-    ];
-    const error = await refusal();
-    const base = error.message.indexOf("asks for payment on 'base'");
-    const polygon = error.message.indexOf("asks for payment on 'polygon'");
-    expect(base).toBeGreaterThan(-1);
-    expect(polygon).toBeGreaterThan(base);
-  });
-
-  it('names at most 3 networks', async () => {
-    accepts = ['base', 'polygon', 'avalanche', 'iotex'].map((network) => requirement({ network }));
-    const error = await refusal();
-    expect(error.message.match(/asks for payment on/g)).toHaveLength(3);
-    expect(error.message).not.toContain("'iotex'");
-  });
-
-  it('a custom configured network with a Base mainnet offer', async () => {
-    accepts = [requirement({ network: 'base', asset: USDC_BASE, extra: USD_COIN })];
-    const error = await refusal({
-      network: 'eip155:137',
-      v1Network: 'polygon',
-      asset: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
-      assetDecimals: 6,
-      assetDomain: USD_COIN,
-      maxAmount: '0.05',
-    });
-    expect(error.message).toContain(
-      "network \"base\" is not the configured x402 v1 network \"polygon\". " +
-        "This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); payment.network is 'polygon' (eip155:137). " +
-        "To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). " +
-        'The staging gateway https://provenance-gateway.dev.datafund.io takes test USDC on Base Sepolia.',
-    );
   });
 
   it('a malformed gateway network adds no hint and is not echoed by it', async () => {
