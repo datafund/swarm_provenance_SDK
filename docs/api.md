@@ -703,8 +703,8 @@ causes are:
 
 - The payment broke the payment policy, or `onBeforePayment` vetoed it.
 - No offered option is on the configured network. With a plain Base or Base Sepolia config
-  (`payment.network` `'base'` or `'base-sepolia'`, or its CAIP-2 ID; no `asset`, `assetDecimals`
-  or `assetDomain`; `v1Network` unset or the network's own name), the message then also names
+  (`payment.network` `'base'`, `'base-sepolia'` or its CAIP-2 ID, the default included, with
+  `payment.v1Network`, `asset`, `assetDecimals` and `assetDomain` unset), the message then also names
   the other Base network when an offer is on it in its x402 version's form (a v1 name in a v1
   offer, a CAIP-2 ID in a v2 offer), and the setting to change (#226): for `'base'` (Base mainnet,
   `eip155:8453`, real USDC), `payment.network: 'base'` and `payment.maxAmount` (required on

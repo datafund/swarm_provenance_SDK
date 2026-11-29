@@ -73,9 +73,9 @@ setting picks the network: `network: 'base'` for Base mainnet (real USDC; `maxAm
 required) or `'base-sepolia'`. It selects both identifiers the x402 protocol uses (v1 `base`,
 v2 `eip155:8453`), so it must match the gateway's network: if the gateway asks for payment on
 another network, the request fails with `PaymentRefusedError` naming both, before anything is
-signed. With a plain Base or Base Sepolia config, the message names the setting to change:
-`network: 'base'` and a `maxAmount` for a Base mainnet gateway, `network: 'base-sepolia'` for a
-Base Sepolia one.
+signed. With a plain Base or Base Sepolia config (no `v1Network` or custom asset), the message
+names the setting to change: `network: 'base'` and a `maxAmount` for a Base mainnet gateway,
+`network: 'base-sepolia'` for a Base Sepolia one.
 
 ```typescript
 // Production gateway, Base mainnet: real USDC. The wallet must be on Base too (viem `base`

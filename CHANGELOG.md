@@ -146,7 +146,7 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 - `payment.network: 'base' | 'base-sepolia'` sets both x402 network identifiers. Settings that
   disagree are a configuration error. The default stays Base Sepolia. (#108)
 - When a 402 offers no option on the configured network, and the config is plain Base or Base
-  Sepolia (no custom asset, and `v1Network` unset or the network's own name), the
+  Sepolia (`payment.v1Network`, `asset`, `assetDecimals` and `assetDomain` unset), the
   `PaymentRefusedError` message also names the other Base network the gateway asks for and the
   setting to change. For a Base mainnet gateway that is `payment.network: 'base'` and
   `payment.maxAmount`, with a pointer to the staging gateway for test USDC. For a Base Sepolia

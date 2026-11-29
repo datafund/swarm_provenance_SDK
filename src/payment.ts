@@ -152,7 +152,11 @@ export interface PaymentPolicy {
   payTo: ReadonlySet<string> | undefined;
   maxTimeoutSeconds: number;
   onBeforePayment: X402PaymentConfig['onBeforePayment'];
-  /** Base or Base Sepolia with its own USDC and v1 name: the only configs a network hint suits (#226) */
+  /**
+   * Base or Base Sepolia with v1Network, asset, assetDecimals and assetDomain
+   * unset: the only configs where changing payment.network alone is valid, so
+   * the only ones a network hint suits (#226)
+   */
   plainBase: boolean;
 }
 
@@ -243,7 +247,8 @@ export function resolvePaymentPolicy(config: X402PaymentConfig): PaymentPolicy {
     maxTimeoutSeconds,
     onBeforePayment: config.onBeforePayment,
     plainBase:
-      NETWORK_BY_ID.get(network)?.name === v1Network &&
+      NETWORK_BY_ID.has(network) &&
+      config.v1Network === undefined &&
       config.asset === undefined &&
       config.assetDecimals === undefined &&
       config.assetDomain === undefined,

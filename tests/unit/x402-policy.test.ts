@@ -1416,14 +1416,20 @@ describe('a network mismatch names the setting to change (#226)', () => {
     ["v2, network 'base', base-sepolia offered", 2, { network: 'base', maxAmount: '0.05' }, () => [v2()]],
     ['v1, default config, polygon and base offered', 1, {}, () => [requirement({ network: 'polygon' }), baseV1()]],
     ['v2, default config, eip155:137 and base offered', 2, {}, () => [v2({ network: 'eip155:137' }), baseV2()]],
+    ["v1, network 'eip155:84532' (the default spelled out), base offered", 1, { network: 'eip155:84532' }, () => [baseV1()]],
+    ["v2, network 'eip155:8453' with maxAmount, base-sepolia offered", 2, { network: 'eip155:8453', maxAmount: '0.05' }, () => [v2()]],
   ] as const)('the hint, followed, pays: %s', async (_name, version, payment, offers) => {
     protocol = version;
     accepts = offers();
     const error = await refusal(payment as Partial<X402PaymentConfig>);
     const network = /set payment\.network: '([-a-z]+)'/.exec(error.message)?.[1];
     expect(network).toBeDefined();
+    // The hint's own settings, and nothing else, applied to the original config
+    const advice = /To pay there, ([^.]*(?:\.[a-zA-Z][^.]*)*)\./.exec(error.message)?.[1] ?? '';
+    const settings = [...advice.matchAll(/payment\.([a-zA-Z0-9]+)/g)].map((m) => m[1]);
+    expect(settings.every((name) => name === 'network' || name === 'maxAmount')).toBe(true);
     const hinted: Partial<X402PaymentConfig> = { ...(payment as Partial<X402PaymentConfig>), network: network as 'base' | 'base-sepolia' };
-    if (error.message.includes('and payment.maxAmount')) hinted.maxAmount = '1';
+    if (settings.includes('maxAmount')) hinted.maxAmount ??= '1';
     seen = [];
     accepts = offers();
     await client(hinted).upload('hello', { stampId: STAMP });
@@ -1442,6 +1448,24 @@ describe('a network mismatch names the setting to change (#226)', () => {
     });
     expect(error.message).toBe(
       `Payment refused before signing: 10000 on base to ${GATEWAY_PAYTO}: network "base" is not the configured x402 v1 network "polygon"`,
+    );
+  });
+
+  // Following "set payment.network" with v1Network still set is a configuration error
+  it.each([
+    ["network 'base', v1Network 'base', v1 Sepolia offer", 1, { network: 'base', v1Network: 'base', maxAmount: '0.05' }, () => requirement(), 'base-sepolia', 'x402 v1 network "base"'],
+    ["network 'base', v1Network 'base', v2 Sepolia offer", 2, { network: 'base', v1Network: 'base', maxAmount: '0.05' }, () => v2(), 'eip155:84532', 'x402 v2 network "eip155:8453"'],
+    ["v1Network 'base' alone, v1 Sepolia offer", 1, { v1Network: 'base', maxAmount: '0.05' }, () => requirement(), 'base-sepolia', 'x402 v1 network "base"'],
+    ["v1Network 'base' alone, v2 Sepolia offer", 2, { v1Network: 'base', maxAmount: '0.05' }, () => v2(), 'eip155:84532', 'x402 v2 network "eip155:8453"'],
+    ["network 'base-sepolia', v1Network 'base-sepolia', v1 Base offer", 1, { network: 'base-sepolia', v1Network: 'base-sepolia' }, baseV1, 'base', 'x402 v1 network "base-sepolia"'],
+    ["v1Network 'base-sepolia' alone, v2 Base offer", 2, { v1Network: 'base-sepolia' }, baseV2, 'eip155:8453', 'x402 v2 network "eip155:84532"'],
+    ["network 'eip155:8453', v1Network 'base', v1 Sepolia offer", 1, { network: 'eip155:8453', v1Network: 'base', maxAmount: '0.05' }, () => requirement(), 'base-sepolia', 'x402 v1 network "base"'],
+  ] as const)('an explicit v1Network gets no hint, the message as before: %s', async (_name, version, payment, offer, offered, configured) => {
+    protocol = version;
+    accepts = [offer()];
+    const error = await refusal(payment as Partial<X402PaymentConfig>);
+    expect(error.message).toBe(
+      `Payment refused before signing: 10000 on ${offered} to ${GATEWAY_PAYTO}: network "${offered}" is not the configured ${configured}`,
     );
   });
 
