@@ -707,7 +707,9 @@ causes are:
   USDC), `payment.network: 'base'` and `payment.maxAmount` (required on mainnet), with a pointer
   to the staging gateway (Base Sepolia, test USDC); for `'base-sepolia'`,
   `payment.network: 'base-sepolia'`; for another network, `payment.network` and
-  `payment.v1Network`. The gateway's network is named only when it is well formed (`networkName()`).
+  `payment.v1Network`. The gateway's network is named only when it is well formed (`networkName()`)
+  and in its x402 version's form (a v1 name in a v1 offer, a CAIP-2 ID in a v2 offer); at most 3
+  networks, in the order offered. No hint is added when an offer is on the configured network.
 - The 402 response carries no readable payment requirements. `refusals` is empty.
 - The signature was declined in the wallet (#112). This covers EIP-1193 code `4001`, viem's
   `UserRejectedRequestError`, and an ethers v6 error with code `ACTION_REJECTED` (#166),

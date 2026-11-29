@@ -648,7 +648,8 @@ const STAGING_GATEWAY_URL = 'https://provenance-gateway.dev.datafund.io';
  * When no offered option is on the configured network, the setting to change
  * (#226); undefined otherwise. Message only: it changes nothing about what is
  * paid. Offered networks go through networkName(), so v1 names and v2 CAIP-2
- * IDs read alike and malformed gateway values are left out.
+ * IDs read alike and malformed gateway values are left out. Networks are named
+ * in the order offered, at most 3.
  */
 function networkMismatchHint(
   refusals: ReadonlyArray<{ request: PaymentRequest }>,
@@ -656,8 +657,15 @@ function networkMismatchHint(
 ): string | undefined {
   const configuredName = policy.networkByVersion.get(1);
   const configuredId = policy.networkByVersion.get(2);
+  // Only offers in their version's form (v1 name, v2 CAIP-2), as checkPaymentRequest
+  // compares them: any other would stay refused whatever payment.network says
   const offered = [
-    ...new Set(refusals.map(({ request }) => networkName(request.network, policy)).filter((n): n is string => n !== undefined)),
+    ...new Set(
+      refusals
+        .filter(({ request }) => (request.x402Version === 1 ? V1_NAME : request.x402Version === 2 ? CAIP2 : undefined)?.test(request.network))
+        .map(({ request }) => networkName(request.network, policy))
+        .filter((n): n is string => n !== undefined)
+    ),
   ];
   if (offered.length === 0 || offered.includes(configuredName!)) return undefined;
 
