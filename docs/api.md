@@ -702,6 +702,12 @@ nothing was signed or paid. `refusals` lists each refused option with its reason
 causes are:
 
 - The payment broke the payment policy, or `onBeforePayment` vetoed it.
+- No offered option is on the configured network. The message then also names the gateway's
+  network and the setting to change (#226): for `'base'` (Base mainnet, `eip155:8453`, real
+  USDC), `payment.network: 'base'` and `payment.maxAmount` (required on mainnet), with a pointer
+  to the staging gateway (Base Sepolia, test USDC); for `'base-sepolia'`,
+  `payment.network: 'base-sepolia'`; for another network, `payment.network` and
+  `payment.v1Network`. The gateway's network is named only when it is well formed (`networkName()`).
 - The 402 response carries no readable payment requirements. `refusals` is empty.
 - The signature was declined in the wallet (#112). This covers EIP-1193 code `4001`, viem's
   `UserRejectedRequestError`, and an ethers v6 error with code `ACTION_REJECTED` (#166),

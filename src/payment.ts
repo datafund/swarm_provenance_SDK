@@ -624,7 +624,11 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
     const summary = refusals
       .map(({ request, reasons }) => `${request.amount || '?'} on ${request.network || '?'} to ${request.payTo || '?'}: ${reasons.join('; ')}`)
       .join(' | ');
-    throw new PaymentRefusedError(`Payment refused before signing: ${summary || 'no payment options offered'}`, refusals);
+    const hint = networkMismatchHint(refusals, policy);
+    throw new PaymentRefusedError(
+      `Payment refused before signing: ${summary || 'no payment options offered'}${hint ? `. ${hint}` : ''}`,
+      refusals
+    );
   }
 
   // Only the approved option reaches the library, so it cannot select another
@@ -635,6 +639,48 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
     return new Response(null, { status: 402, statusText: response.statusText, headers });
   }
   return new Response(JSON.stringify(narrowed), { status: 402, statusText: response.statusText, headers });
+}
+
+/** The public staging gateway (Base Sepolia, test USDC), as documented in the README */
+const STAGING_GATEWAY_URL = 'https://provenance-gateway.dev.datafund.io';
+
+/**
+ * When no offered option is on the configured network, the setting to change
+ * (#226); undefined otherwise. Message only: it changes nothing about what is
+ * paid. Offered networks go through networkName(), so v1 names and v2 CAIP-2
+ * IDs read alike and malformed gateway values are left out.
+ */
+function networkMismatchHint(
+  refusals: ReadonlyArray<{ request: PaymentRequest }>,
+  policy: PaymentPolicy
+): string | undefined {
+  const configuredName = policy.networkByVersion.get(1);
+  const configuredId = policy.networkByVersion.get(2);
+  const offered = [
+    ...new Set(refusals.map(({ request }) => networkName(request.network, policy)).filter((n): n is string => n !== undefined)),
+  ];
+  if (offered.length === 0 || offered.includes(configuredName!)) return undefined;
+
+  const configured = `payment.network is '${configuredName}' (${configuredId})`;
+  return offered
+    .slice(0, 3)
+    .map((name) => {
+      if (name === 'base') {
+        return (
+          `This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); ${configured}. ` +
+          `To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). ` +
+          `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia`
+        );
+      }
+      if (name === 'base-sepolia') {
+        return (
+          `This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); ${configured}. ` +
+          `To pay there, set payment.network: 'base-sepolia'`
+        );
+      }
+      return `This gateway asks for payment on '${name}'; ${configured}. To pay there, set payment.network and payment.v1Network to that network`;
+    })
+    .join('. ') + '.';
 }
 
 /**
