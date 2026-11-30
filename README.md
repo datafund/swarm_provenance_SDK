@@ -36,7 +36,8 @@ pnpm add @datafund/swarm-provenance @x402/fetch @x402/evm viem
 ```
 
 The SDK is tested with `@x402/*` 2.5.0 to 2.32.0 (peer range `>=2.5.0 <2.33.0`). A newer
-`@x402/*` version gives a peer dependency warning until it has been tested.
+`@x402/*` version is outside that range until it has been tested: pnpm warns about the unmet
+peer, and npm refuses the install (`ERESOLVE`) unless you pass `--legacy-peer-deps`.
 
 ## Quick Start
 

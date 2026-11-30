@@ -407,9 +407,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 - A local editor settings file is removed from the repository and ignored. (#121, PR #103)
 - CI runs the payment tests against `@x402/*` 2.23.0, 2.28.0, 2.29.0, 2.30.0, 2.31.0 and 2.32.0.
   (#110, #208, #214)
-- The peer range is widened from `<2.31.0` to `<2.33.0` after the payment tests passed on
-  2.31.0 and 2.32.0, whose client code differs from 2.30.0 only in a check the SDK's payment
-  policy already makes. A unit test (`tests/unit/x402-range.test.ts`) fails when the CI test
+- The 0.7.0 `@x402/*` peer range is `>=2.5.0 <2.33.0` (0.6.1 had `^2.0.0`). Its upper bound
+  is the newest tested minor: the payment tests pass on 2.31.0 and 2.32.0, whose client code
+  differs from 2.30.0 only in a check the SDK's payment policy already makes. A unit test (`tests/unit/x402-range.test.ts`) fails when the CI test
   loop, the peer range, the lockfile's lower bound, the README "Tested with" line, the
   `publish.yml` comment or `CLAUDE.md` disagree. (#214)
 - CI checks the built ESM and CJS entries, and an esbuild bundle of them, for `instanceof`
