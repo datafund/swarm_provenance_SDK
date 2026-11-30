@@ -2399,6 +2399,24 @@ describe('ChainClient', () => {
       await expect(client.setStorageRef(SAMPLE_HASH, STORAGE_REF)).rejects.toThrow('Transaction reverted');
     });
 
+    // Chain-state reverts are not checked locally: the contract's reason must reach the caller
+    it.each(['Storage ref already set', 'Storage ref already mapped', 'Not the owner'])(
+      'should keep the contract\'s revert reason \'%s\' when the send is refused',
+      async (reason) => {
+        const revertError = new Error(
+          `Error: VM Exception while processing transaction: reverted with reason string '${reason}'`
+        );
+        sendTransaction.mockRejectedValue(revertError);
+
+        const error = await client.setStorageRef(SAMPLE_HASH, STORAGE_REF).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ChainTransactionError);
+        expect((error as Error).message).toBe(`Transaction failed: ${reason}`);
+        expect((error as ChainTransactionError).originalError).toBe(revertError);
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it('should keep the tx hash and the event to wait for when the receipt times out', async () => {
       mockWaitForTransactionReceipt.mockRejectedValueOnce(new Error('Timed out while waiting for transaction'));
 
