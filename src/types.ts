@@ -35,7 +35,10 @@ export interface X402PaymentConfig {
    * Network to pay on (default: 'base-sepolia'). `'base'` (mainnet) or
    * `'base-sepolia'` selects both the x402 v2 (CAIP-2) and v1 identifiers; a
    * CAIP-2 ID (e.g. 'eip155:8453') also works, and implies the v1 name for
-   * known chains. Base mainnet requires `maxAmount`.
+   * known chains. Base mainnet requires `maxAmount`. The production gateway
+   * (the default) asks for `'base'` (real USDC, so `maxAmount` is required);
+   * the staging gateway asks for `'base-sepolia'` (test USDC; this is the
+   * default network).
    */
   network?: 'base' | 'base-sepolia' | `${string}:${string}`;
   /**
@@ -48,8 +51,9 @@ export interface X402PaymentConfig {
   v1Network?: string;
   /**
    * Largest single payment the SDK will sign, in whole tokens as a decimal
-   * string (e.g. '0.50' = 50 cents of USDC). Required on Base mainnet; on
-   * testnets it defaults to '1'. A 402 asking for more is refused before signing.
+   * string (e.g. '0.50' = 50 cents of USDC). Required on Base mainnet, so
+   * required on the production gateway (the default), which asks for `'base'`;
+   * on testnets it defaults to '1'. A 402 asking for more is refused before signing.
    */
   maxAmount?: string;
   /** Recipients (`payTo`) the SDK may pay. If set, payments to any other address are refused. */
