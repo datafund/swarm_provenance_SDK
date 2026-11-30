@@ -129,6 +129,10 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 
 ### Payments (x402 mode)
 
+- Upgrade to 0.7.0 before you pay on the production gateway (the default). It charges real
+  USDC on Base mainnet. 0.6.1 has no `maxAmount` or other payment policy: it signs what the
+  gateway's 402 asks for, limited only by the $1 default cap of `@x402/*` 2.23 and later.
+  (#106, #110)
 - The SDK checks every 402 before anything is signed: amount up to `maxAmount`, USDC only
   (or `asset` with `assetDecimals`), scheme `exact` with EIP-3009 only, validity up to
   `payment.maxTimeoutSeconds` (default 600), and optional `payTo` and `onBeforePayment`. A
