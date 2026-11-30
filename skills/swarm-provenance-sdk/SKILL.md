@@ -27,10 +27,12 @@ or the staging gateway `https://provenance-gateway.dev.datafund.io` (Base Sepoli
 - Never spend without the user's explicit approval of the amount. This covers an x402
   payment, a stamp purchase and any on-chain transaction.
 - Always set `payment.maxAmount` in x402 mode, to the amount the user approved.
-- Never put a private key in a command line, in a file in the repository, or in the
-  conversation. The SDK takes a wallet object, not a key. Read the key in your own code from an
-  environment variable that a secret store or an environment file outside the repository sets.
-  In a browser, use the user's injected wallet.
+- Never ask for, receive or echo a private key. Never put one in a command line, in a file
+  in the repository, or in the conversation. The SDK takes a wallet object, not a key. The
+  user sets the environment variable (for example `PAYER_PRIVATE_KEY`) outside the
+  conversation, or as a secret reference that their shell resolves. Your code only reads
+  `process.env`. If the variable is not set, tell the user to set it and stop. In a browser,
+  use the user's injected wallet.
 
 ## Install
 
@@ -38,8 +40,12 @@ or the staging gateway `https://provenance-gateway.dev.datafund.io` (Base Sepoli
 npm install @datafund/swarm-provenance@^0.7.0
 ```
 
-Node.js 18 or later. For anchoring, also install `viem`. For x402 payments, also install
-`@x402/fetch`, `@x402/evm` and `viem` (tested range `>=2.5.0 <2.33.0` for `@x402/*`):
+If npm has no 0.7.0 yet (`ETARGET`), stop and tell the user. Do not fall back to 0.6.1: it
+has no payment cap and no `verification` field.
+
+Node.js 18 or later, and Node.js 20 or later for x402 payments (they need Web Crypto). For
+anchoring, also install `viem`. For x402 payments, also install `@x402/fetch`, `@x402/evm` and
+`viem` (supported range `>=2.5.0 <2.33.0` for `@x402/*`, a peer dependency):
 
 ```bash
 npm install viem @x402/fetch @x402/evm
@@ -95,7 +101,7 @@ content as bytes in `file`.
 
 What verification does not prove: the content-hash check is self-consistency only. It does not
 bind the data to the reference you asked for. Notary signatures and on-chain anchors give
-that binding. See [Security model](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#security-model).
+that binding. See [Security model](../../README.md#security-model).
 
 ## Step 2: upload on the free tier
 
@@ -126,16 +132,18 @@ x402 mode pays for writes in USDC, from a wallet you provide. Reads stay on the 
 Every payment the gateway asks for must pass the payment policy before anything is signed;
 otherwise the call throws `PaymentRefusedError` and nothing is signed.
 
-1. Get the price, without paying. `uploadBytes` is the size of the request body, which is
-   larger than your content: the SDK base64-encodes content unless you use `raw: true`.
+1. Get the price, without paying, from the gateway you will pay: use the same `gatewayUrl`
+   as the paying client. `uploadBytes` is the size of the request body, which is larger than
+   your content: the SDK base64-encodes content unless you use `raw: true`.
 
    ```js
-   const prices = await new ProvenanceClient().pricing({ uploadBytes: 2048 });
-   console.log(prices.network, prices.currency, prices.quotes.dataUpload?.priceUsd);
+   const gatewayUrl = 'https://provenance-gateway.dev.datafund.io'; // the paying client's
+   const prices = await new ProvenanceClient({ gatewayUrl }).pricing({ uploadBytes: 2048 });
+   console.log(gatewayUrl, prices.network, prices.currency, prices.quotes.dataUpload?.priceUsd);
    ```
 
-2. Tell the user the price, the network and the gateway. Get explicit approval of a maximum
-   amount.
+2. Tell the user the gateway URL, `prices.network`, the currency and the price. Get explicit
+   approval of a maximum amount.
 3. Test on the staging gateway first (Base Sepolia test USDC, the SDK's default network):
 
 ```js
@@ -145,8 +153,9 @@ import { createWalletClient, http, publicActions } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 
-const key = process.env.PAYER_PRIVATE_KEY; // set by a secret store, never typed here
-if (!key?.startsWith('0x')) throw new Error('Set PAYER_PRIVATE_KEY (0x-prefixed hex)');
+// The user sets PAYER_PRIVATE_KEY outside the conversation. Never ask for it or print it.
+const key = process.env.PAYER_PRIVATE_KEY;
+if (!key?.startsWith('0x')) throw new Error('PAYER_PRIVATE_KEY is not set: ask the user to set it');
 
 const wallet = createWalletClient({
   account: privateKeyToAccount(key),
@@ -189,6 +198,9 @@ When a paid call fails:
 - `error.payment` set: a payment was sent and may have settled. Do not retry with a new
   request. To retry without paying twice, pass `error.payment.idempotencyKey` as
   `idempotencyKey` and `error.payment.stampId` as `stampId`. The error message names both.
+- `error.stampPayment` set and `error.payment` not set: the upload paid nothing, but its pool
+  stamp was paid for. Retry with `stampId: error.stampId` only, so you do not pay for another
+  stamp. The error message names the stamp.
 - `PaymentOutcomeError`: stop and tell the user. Its `outcome` (`'unknown'`,
   `'settled_not_delivered'` or `'delivered'`) says what happened to the payment. Do not pay
   again.
@@ -196,7 +208,7 @@ When a paid call fails:
 
 To upload to a stamp the wallet owns without paying, use an owner proof:
 `client.upload(content, { stampId, ownerSigner: wallet })`. See
-[Owner-proof uploads](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#owner-proof-uploads).
+[Owner-proof uploads](../../README.md#owner-proof-uploads).
 
 ## Step 4: anchor the hash on chain
 
@@ -208,8 +220,9 @@ that costs Base Sepolia gas: ask the user before you send one.
 // anchor.mjs
 import { ChainClient, fromPrivateKey } from '@datafund/swarm-provenance/chain';
 
-const key = process.env.ANCHOR_PRIVATE_KEY; // set by a secret store, never typed here
-if (!key?.startsWith('0x')) throw new Error('Set ANCHOR_PRIVATE_KEY (0x-prefixed hex)');
+// The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
+const key = process.env.ANCHOR_PRIVATE_KEY;
+if (!key?.startsWith('0x')) throw new Error('ANCHOR_PRIVATE_KEY is not set: ask the user to set it');
 
 const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
 const chain = new ChainClient({ chain: 'base-sepolia', signer });
@@ -237,8 +250,8 @@ console.log(await chain.verifyOnChain(contentHash)); // true once registered
 
 ## More
 
-- [README](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md): full API,
+- [README](../../README.md): full API,
   payment policy, error codes.
-- [What `verified` means](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#what-verified-means)
-- [Behavior changes since v0.6.1](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#behavior-changes-since-v061)
-- [CHANGELOG](https://github.com/datafund/swarm_provenance_SDK/blob/main/CHANGELOG.md)
+- [What `verified` means](../../README.md#what-verified-means)
+- [Behavior changes since v0.6.1](../../README.md#behavior-changes-since-v061)
+- [CHANGELOG](../../CHANGELOG.md)

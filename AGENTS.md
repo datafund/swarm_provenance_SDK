@@ -23,9 +23,10 @@ Safe defaults:
 - Never spend without the user's explicit approval of the amount: no x402 payment, stamp
   purchase or on-chain transaction.
 - In x402 mode, always set `payment.maxAmount` to the approved amount.
-- Never put a private key in a command line, a file in the repository or the conversation.
-  The SDK takes a wallet object; read the key in your code from an environment variable that a
-  secret store sets. In a browser, use the user's injected wallet.
+- Never ask for, receive or echo a private key, and never put one in a command line, a file
+  in the repository or the conversation. The SDK takes a wallet object. The user sets the
+  environment variable outside the conversation (or as a secret reference their shell
+  resolves); your code only reads `process.env`. In a browser, use the user's injected wallet.
 
 ## Working on this repository
 
