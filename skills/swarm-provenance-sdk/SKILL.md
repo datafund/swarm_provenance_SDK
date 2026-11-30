@@ -48,7 +48,7 @@ anchoring, also install `viem`. For x402 payments, also install `@x402/fetch`, `
 `viem` (supported range `>=2.5.0 <2.33.0` for `@x402/*`, a peer dependency):
 
 ```bash
-npm install viem @x402/fetch @x402/evm
+npm install viem @x402/fetch@">=2.5.0 <2.33.0" @x402/evm@">=2.5.0 <2.33.0"
 ```
 
 The examples below are ES modules. Save each one as a `.mjs` file and run it with `node`.
@@ -82,8 +82,9 @@ How to read the result:
 - `verified: true`: at least one signature recovers to the expected notary address over the
   SHA-256 of the canonical JSON of `data` and the timestamp. Check `verified === true`, not
   `!== false`.
-- `verified: false`: no valid signature by the expected notary. `verification.error` says why
-  when no notary address was available. Each signature's reason is in `results[i].error`.
+- `verified: false`: no valid signature by the expected notary. `expectedSignerSource: 'none'`
+  means no notary address was available; `verification.error` says why when the lookup
+  failed. `results[i].error` has the reason for each signature.
 - `verified: undefined`: the record has no signatures, or you passed `verify: false`.
 - A record whose `content_hash` does not match its `data` throws `ProvenanceError` with code
   `CONTENT_HASH_MISMATCH`. A reference that is not 64 or 128 hex characters throws
@@ -136,11 +137,14 @@ otherwise the call throws `PaymentRefusedError` and nothing is signed.
    as the paying client. `uploadBytes` is the size of the request body, which is larger than
    your content: the SDK base64-encodes content unless you use `raw: true`.
 
-   ```js
-   const gatewayUrl = 'https://provenance-gateway.dev.datafund.io'; // the paying client's
-   const prices = await new ProvenanceClient({ gatewayUrl }).pricing({ uploadBytes: 2048 });
-   console.log(gatewayUrl, prices.network, prices.currency, prices.quotes.dataUpload?.priceUsd);
-   ```
+```js
+// price.mjs
+import { ProvenanceClient } from '@datafund/swarm-provenance';
+
+const gatewayUrl = 'https://provenance-gateway.dev.datafund.io'; // the paying client's
+const prices = await new ProvenanceClient({ gatewayUrl }).pricing({ uploadBytes: 2048 });
+console.log(gatewayUrl, prices.network, prices.currency, prices.quotes.dataUpload?.priceUsd);
+```
 
 2. Tell the user the gateway URL, `prices.network`, the currency and the price. Get explicit
    approval of a maximum amount.
@@ -193,18 +197,22 @@ After a paid call, report `result.payment` to the user: `transaction`, `network`
 `amountDecimal` (the amount the SDK signed). If `upload()` also paid for its pool stamp, that
 receipt is `result.stampPayment`.
 
-When a paid call fails:
+When a paid call fails, check these in order:
 
-- `error.payment` set: a payment was sent and may have settled. Do not retry with a new
-  request. To retry without paying twice, pass `error.payment.idempotencyKey` as
-  `idempotencyKey` and `error.payment.stampId` as `stampId`. The error message names both.
-- `error.stampPayment` set and `error.payment` not set: the upload paid nothing, but its pool
-  stamp was paid for. Retry with `stampId: error.stampId` only, so you do not pay for another
-  stamp. The error message names the stamp.
-- `PaymentOutcomeError`: stop and tell the user. Its `outcome` (`'unknown'`,
-  `'settled_not_delivered'` or `'delivered'`) says what happened to the payment. Do not pay
-  again.
-- `PaymentRefusedError`: nothing was signed. The message names the check that failed.
+1. `PaymentOutcomeError`: stop and tell the user. Do not retry and do not pay again. Its
+   `outcome` (`'unknown'`, `'settled_not_delivered'` or `'delivered'`) says what happened to
+   the payment. This error always has `error.payment` set, so check it first.
+2. The message says a retry "does not return a valid answer": stop. Report
+   `error.payment.transaction` (or the idempotency key) to the user, for the gateway operator.
+3. `error.payment` is set, the error is not a `PaymentOutcomeError`, and `error.code` is not
+   `IDEMPOTENCY_KEY_REUSED`: a payment was sent and may have settled. Do not retry with a new
+   request. To retry without paying twice, from the same wallet and within 24 hours, pass
+   `error.payment.idempotencyKey` as `idempotencyKey` and `error.payment.stampId` (when set)
+   as `stampId`. The error message names both.
+4. `error.stampPayment` is set and `error.payment` is not: the upload paid nothing, but its
+   pool stamp was paid for. Retry with `stampId: error.stampId` only, so you do not pay for
+   another stamp. The error message names the stamp.
+5. `PaymentRefusedError`: nothing was signed. The message names the check that failed.
 
 To upload to a stamp the wallet owns without paying, use an owner proof:
 `client.upload(content, { stampId, ownerSigner: wallet })`. See
@@ -216,8 +224,30 @@ The DataProvenance contract is deployed on Base Sepolia (`chain: 'base-sepolia'`
 Base mainnet preset has no contract address. Reads need no wallet. A write sends a transaction
 that costs Base Sepolia gas: ask the user before you send one.
 
+First run a read-only check. It sends nothing. Show its output to the user and ask for
+approval to send the transaction.
+
 ```js
-// anchor.mjs
+// anchor-check.mjs
+import { ChainClient, fromPrivateKey } from '@datafund/swarm-provenance/chain';
+
+// The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
+const key = process.env.ANCHOR_PRIVATE_KEY;
+if (!key?.startsWith('0x')) throw new Error('ANCHOR_PRIVATE_KEY is not set: ask the user to set it');
+
+const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
+const chain = new ChainClient({ chain: 'base-sepolia', signer });
+
+const contentHash = '<CONTENT_HASH>'; // result.metadata.content_hash from the upload
+const balance = await chain.getBalance();
+console.log(balance.chain, balance.address, balance.balanceEth);
+console.log('already registered:', await chain.verifyOnChain(contentHash));
+```
+
+Run the send script only after the user approves:
+
+```js
+// anchor-send.mjs
 import { ChainClient, fromPrivateKey } from '@datafund/swarm-provenance/chain';
 
 // The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
@@ -229,8 +259,6 @@ const chain = new ChainClient({ chain: 'base-sepolia', signer });
 
 const contentHash = '<CONTENT_HASH>'; // result.metadata.content_hash from the upload
 const reference = '<REFERENCE>'; // result.reference from the upload
-console.log((await chain.getBalance()).balanceEth); // show the user before sending
-
 const anchored = await chain.anchor(contentHash, 'dataset', reference);
 console.log(anchored.txHash, anchored.explorerUrl);
 console.log(await chain.verifyOnChain(contentHash)); // true once registered
@@ -246,7 +274,7 @@ console.log(await chain.verifyOnChain(contentHash)); // true once registered
 - A sent transaction without a receipt in time throws `ReceiptTimeoutError` with `txHash`.
   Resume with `chain.waitForTransaction(error.txHash, error.expected)`. Do not send again.
 - `fromPrivateKey` is for Node.js only. In a browser, use
-  `fromEip1193Provider(window.ethereum)`.
+  `await fromEip1193Provider(window.ethereum)`.
 
 ## More
 
