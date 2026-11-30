@@ -1,6 +1,11 @@
 /**
  * DataProvenance smart contract ABI
- * Source: swarm_provenance_CLI/swarm_provenance_uploader/chain/abi/DataProvenance.json
+ * Source: the contract's published ABI, ConsentsBasedDataProvenance
+ * dist/abis/DataProvenance.json at commit 66e96f4, kept as
+ * tests/fixtures/chain/DataProvenance.json and checked by tests/unit/chain/abi.test.ts.
+ * The CLI's bundled ABI has the same function and event signatures; it differs only
+ * in internalType spellings (uint8 vs enum DataProvenance.DataStatus) and the order
+ * of the two registerData overloads.
  * Contract: Base Sepolia 0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322
  */
 export const DATA_PROVENANCE_ABI = [
