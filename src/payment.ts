@@ -152,6 +152,12 @@ export interface PaymentPolicy {
   payTo: ReadonlySet<string> | undefined;
   maxTimeoutSeconds: number;
   onBeforePayment: X402PaymentConfig['onBeforePayment'];
+  /**
+   * Base or Base Sepolia with v1Network, asset, assetDecimals and assetDomain
+   * unset: the only configs where changing payment.network alone is valid, so
+   * the only ones a network hint suits (#226)
+   */
+  plainBase: boolean;
 }
 
 /**
@@ -240,6 +246,12 @@ export function resolvePaymentPolicy(config: X402PaymentConfig): PaymentPolicy {
     payTo,
     maxTimeoutSeconds,
     onBeforePayment: config.onBeforePayment,
+    plainBase:
+      NETWORK_BY_ID.has(network) &&
+      config.v1Network === undefined &&
+      config.asset === undefined &&
+      config.assetDecimals === undefined &&
+      config.assetDomain === undefined,
   };
 }
 
@@ -624,7 +636,11 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
     const summary = refusals
       .map(({ request, reasons }) => `${request.amount || '?'} on ${request.network || '?'} to ${request.payTo || '?'}: ${reasons.join('; ')}`)
       .join(' | ');
-    throw new PaymentRefusedError(`Payment refused before signing: ${summary || 'no payment options offered'}`, refusals);
+    const hint = networkMismatchHint(refusals, policy);
+    throw new PaymentRefusedError(
+      `Payment refused before signing: ${summary || 'no payment options offered'}${hint ? `. ${hint}` : ''}`,
+      refusals
+    );
   }
 
   // Only the approved option reaches the library, so it cannot select another
@@ -635,6 +651,51 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
     return new Response(null, { status: 402, statusText: response.statusText, headers });
   }
   return new Response(JSON.stringify(narrowed), { status: 402, statusText: response.statusText, headers });
+}
+
+/** The public staging gateway (Base Sepolia, test USDC), as documented in the README */
+const STAGING_GATEWAY_URL = 'https://provenance-gateway.dev.datafund.io';
+
+/** The hint addresses only the network: every other check still applies after it (#226) */
+const OTHER_CHECKS = "The payment's other checks (such as payTo, maxAmount and onBeforePayment) still apply.";
+
+/**
+ * The setting to change when a 402 offers only the other Base network (#226);
+ * undefined otherwise. Message only: it changes nothing about what is paid.
+ * Given only for a plain Base or Base Sepolia config (policy.plainBase), where
+ * following it as written gets past this refusal. Offers count only in their
+ * version's form (v1 name, v2 CAIP-2), as checkPaymentRequest compares them,
+ * and only through networkName(): gateway values are untrusted.
+ */
+function networkMismatchHint(
+  refusals: ReadonlyArray<{ request: PaymentRequest }>,
+  policy: PaymentPolicy
+): string | undefined {
+  if (!policy.plainBase) return undefined;
+  // An offer on the configured network was refused for another reason
+  if (refusals.some(({ request }) => request.network === policy.networkByVersion.get(request.x402Version))) return undefined;
+
+  const configuredName = policy.networkByVersion.get(1);
+  const configured = `payment.network is '${configuredName}' (${policy.networkByVersion.get(2)})`;
+  const offered = new Set(
+    refusals
+      .filter(({ request }) => (request.x402Version === 1 ? V1_NAME : request.x402Version === 2 ? CAIP2 : undefined)?.test(request.network))
+      .map(({ request }) => networkName(request.network, policy))
+  );
+  if (configuredName === 'base-sepolia' && offered.has('base')) {
+    return (
+      `This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); ${configured}. ` +
+      `To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). ` +
+      `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia. ${OTHER_CHECKS}`
+    );
+  }
+  if (configuredName === 'base' && offered.has('base-sepolia')) {
+    return (
+      `This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); ${configured}. ` +
+      `To pay there, set payment.network: 'base-sepolia'. ${OTHER_CHECKS}`
+    );
+  }
+  return undefined;
 }
 
 /**
