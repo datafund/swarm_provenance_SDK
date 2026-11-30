@@ -573,10 +573,13 @@ export class ProvenanceClient {
     canonicalData: string | undefined,
     options: DownloadOptions
   ): Promise<{ verified: boolean; verification: SignatureVerification }> {
+    // Non-string data without its exact text form cannot be checked: the parsed
+    // value may have rounded numbers, so no signature is valid over it
+    const signedData = canonicalData === undefined && typeof metadata.data !== 'string' ? { data: undefined } : metadata;
     const check = (expectedSigner: string | undefined, source: SignatureVerification['expectedSignerSource']) => {
       // verified = at least one signature by the expected notary over this exact
       // data (see verifyAllSignatures); every signature's result is reported.
-      const { anyValid, results } = verifyAllSignatures(signatures, metadata, expectedSigner, canonicalData);
+      const { anyValid, results } = verifyAllSignatures(signatures, signedData as typeof metadata, expectedSigner, canonicalData);
       const verification: SignatureVerification = { expectedSignerSource: source, results };
       if (expectedSigner !== undefined) verification.expectedSigner = expectedSigner;
       return { verified: anyValid, verification };
