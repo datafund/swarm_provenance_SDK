@@ -409,9 +409,10 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   (#110, #208, #214)
 - The 0.7.0 `@x402/*` peer range is `>=2.5.0 <2.33.0` (0.6.1 had `^2.0.0`). Its upper bound
   is the newest tested minor: the payment tests pass on 2.31.0 and 2.32.0, whose client code
-  differs from 2.30.0 only in a check the SDK's payment policy already makes. A unit test (`tests/unit/x402-range.test.ts`) fails when the CI test
-  loop, the peer range, the lockfile's lower bound, the README "Tested with" line, the
-  `publish.yml` comment or `CLAUDE.md` disagree. (#214)
+  differs from 2.30.0 only in a check the SDK's payment policy already makes. A unit test
+  (`tests/unit/x402-range.test.ts`) fails when the CI test loop, the peer range, the
+  lockfile's lower bound, the README, the `publish.yml` comment or `CLAUDE.md` disagree.
+  (#214)
 - CI checks the built ESM and CJS entries, and an esbuild bundle of them, for `instanceof`
   across the main and chain entries (`scripts/verify-dist-instanceof.mjs`). (#205)
 - Integration tests use the dev gateway by default. (#119)

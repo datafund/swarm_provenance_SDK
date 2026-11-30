@@ -23,6 +23,7 @@ interface Files {
   readme: string;
   publishYml: string;
   claudeMd: string;
+  changelog: string;
 }
 
 const FILE_NAMES: Record<keyof Files, string> = {
@@ -32,6 +33,7 @@ const FILE_NAMES: Record<keyof Files, string> = {
   readme: 'README.md',
   publishYml: '.github/workflows/publish.yml',
   claudeMd: 'CLAUDE.md',
+  changelog: 'CHANGELOG.md',
 };
 
 function readRepoFiles(): Files {
@@ -43,6 +45,7 @@ function readRepoFiles(): Files {
     readme: read(FILE_NAMES.readme),
     publishYml: read(FILE_NAMES.publishYml),
     claudeMd: read(FILE_NAMES.claudeMd),
+    changelog: read(FILE_NAMES.changelog),
   };
 }
 
@@ -105,6 +108,12 @@ function collapse(text: string): { text: string; lineOf: (index: number) => numb
 const RANGE = /^>=(\d+\.\d+\.\d+) <(\d+)\.(\d+)\.0$/;
 const LOOP_STEP = '      - name: Payment policy across the tested @x402 range\n';
 const LOOP_LINE = /^ *for v in ((?:\d+\.\d+\.\d+)(?: \d+\.\d+\.\d+)*); do$/gm;
+const PAYMENT_TESTS = [
+  'tests/unit/x402-policy.test.ts',
+  'tests/unit/payment.test.ts',
+  'tests/unit/idempotency.test.ts',
+  'tests/unit/payment-receipt.test.ts',
+];
 
 /** What the files say, once the peer range and the loop have been parsed */
 interface Facts {
@@ -208,6 +217,16 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
     for (const { m, line } of findAll(body, /@x402\/[a-z-]+@(?!\$v\b)\S*/g)) {
       at('ciYml', loopLine + line - 1, `the loop installs "${m[0]}"; it must install @x402 packages at the loop version ($v)`);
     }
+    // ...and run the payment tests, without ignoring their result
+    const runs = findAll(body, /^ *pnpm vitest run( [^ \n]+)+ *$/gm).filter(({ m }) =>
+      PAYMENT_TESTS.every((file) => m[0].split(' ').includes(file))
+    );
+    if (runs.length !== 1) {
+      at('ciYml', loopLine + 1, `the loop must have one line "pnpm vitest run ${PAYMENT_TESTS.join(' ')}"`);
+    }
+    for (const { line } of findAll(body, /\|\|/g)) {
+      at('ciYml', loopLine + line - 1, 'the loop must not use "||": a failing payment test must fail the step');
+    }
   }
 
   // --- ci.yml comment --------------------------------------------------------
@@ -290,7 +309,7 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
   }
 
   // --- CLAUDE.md -------------------------------------------------------------
-  const claude = findAll(files.claudeMd, /^.*Peer range `([^`]+)`.*$/gm);
+  const claude = findAll(files.claudeMd, /^.*Peer range `([^`]+)`.*$/gim);
   if (claude.length !== 1) {
     problems.push(`CLAUDE.md: expected one line with "Peer range \`...\`", found ${claude.length}`);
   } else {
@@ -303,10 +322,33 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
     }
   }
 
+  // --- every backticked `>=X.Y.Z <M.N.0` in the docs ------------------------
+  // README.md, CLAUDE.md and the newest CHANGELOG.md section (the release the
+  // range ships in) must not state another range anywhere.
+  const newest = /^## .*\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(files.changelog);
+  if (!newest) problems.push('CHANGELOG.md: no "## " section found');
+  const docs: [keyof Files, string, number][] = [
+    ['readme', files.readme, 0],
+    ['claudeMd', files.claudeMd, 0],
+    ['changelog', newest?.[0] ?? '', newest ? lineAt(files.changelog, newest.index) - 1 : 0],
+  ];
+  for (const [file, text, offset] of docs) {
+    const flat = collapse(text);
+    for (const { m } of findAll(flat.text, /`(>= ?\d[^`]*<[^`]*)`/g)) {
+      if (m[1] !== range) {
+        at(file, offset + flat.lineOf(m.index ?? 0), `states the range "${m[1]}", package.json has "${range}"`);
+      }
+    }
+  }
+
   return { problems, facts };
 }
 
-/** Replaces `from` (every occurrence) and fails the test setup if it is not there */
+
+/** A regex source for `text` that matches it with any whitespace (line breaks included) between words */
+const loose = (text: string) => escapeRegExp(text).replace(/ /g, '\\s+');
+
+/** Replaces the first match of `from` (every match if it is global); fails the test setup if there is none */
 function replaced(text: string, from: string | RegExp, to: string, where: string): string {
   const next = typeof from === 'string' ? text.split(from).join(to) : text.replace(from, to);
   if (next === text) throw new Error(`test setup: "${String(from)}" not found in ${where}`);
@@ -317,23 +359,37 @@ function replaced(text: string, from: string | RegExp, to: string, where: string
  * The files as the next consistent widening would leave them: one more minor
  * tested and allowed, and every document updated. The self-tests below run on
  * both the real files and this copy, so they do not depend on today's versions.
+ * Prose is edited by regex with any whitespace between words, so a reflowed
+ * paragraph does not break the setup.
  */
 function simulateNextWidening(files: Files, facts: Facts): Files {
-  const next: Version = [facts.top[0], facts.top[1] + 1, 0];
-  const range = `>=${show(facts.lower)} <${next[0]}.${next[1] + 1}.0`;
   const top = show(facts.top);
+  const next = show([facts.top[0], facts.top[1] + 1, 0]);
+  const range = `>=${show(facts.lower)} <${facts.top[0]}.${facts.top[1] + 2}.0`;
+  const oldRange = new RegExp(loose(facts.range), 'g');
   return {
     ...files,
-    packageJson: replaced(files.packageJson, `"${facts.range}"`, `"${range}"`, 'package.json'),
+    packageJson: replaced(files.packageJson, oldRange, range, 'package.json'),
     ciYml: replaced(
-      replaced(files.ciYml, /(for v in [^;]+); do/, `$1 ${show(next)}; do`, 'ci.yml'),
-      `${top} is the upper`,
-      `${show(next)} is the upper`,
+      replaced(files.ciYml, /(for v in [^;]+); do/, `$1 ${next}; do`, 'ci.yml'),
+      /\d+\.\d+\.\d+(\s+is the upper)/,
+      `${next}$1`,
       'ci.yml'
     ),
-    readme: replaced(replaced(files.readme, facts.range, range, 'README.md'), `to ${top}`, `to ${show(next)}`, 'README.md'),
-    publishYml: replaced(files.publishYml, `${top} payment`, `${top}, ${show(next)} payment`, 'publish.yml'),
-    claudeMd: replaced(replaced(files.claudeMd, facts.range, range, 'CLAUDE.md'), `${top} (#`, `${top}, ${show(next)} (#`, 'CLAUDE.md'),
+    readme: replaced(
+      replaced(files.readme, oldRange, range, 'README.md'),
+      new RegExp(`(\\bto\\s+)${escapeRegExp(top)}`, 'g'),
+      `$1${next}`,
+      'README.md'
+    ),
+    publishYml: replaced(files.publishYml, new RegExp(`(# The ci\\.yml matrix:[\\s\\S]*?)${escapeRegExp(top)}`), `$1${top}, ${next}`, 'publish.yml'),
+    claudeMd: replaced(
+      replaced(files.claudeMd, oldRange, range, 'CLAUDE.md'),
+      new RegExp(`(payment tests on [\\s\\S]*?)${escapeRegExp(top)}`),
+      `$1${top}, ${next}`,
+      'CLAUDE.md'
+    ),
+    changelog: replaced(files.changelog, oldRange, range, 'CHANGELOG.md'),
   };
 }
 
@@ -346,33 +402,58 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
     expect(checkedReal.facts).toBeDefined();
   });
 
-  const widened = simulateNextWidening(real, checkedReal.facts!);
+  // The self-tests edit the repository files, so they only make sense once
+  // those agree. Until then the test above names what to fix, and nothing
+  // here may throw while the file is collected.
+  if (checkedReal.problems.length > 0 || !checkedReal.facts) {
+    it.skip('self-tests (skipped until the repository files agree)', () => {});
+    return;
+  }
+  let widened: Files | undefined;
+  let widenError: unknown;
+  try {
+    widened = simulateNextWidening(real, checkedReal.facts);
+  } catch (error) {
+    widenError = error;
+  }
+  it('the next widening can be simulated on the repository files', () => {
+    if (widenError) throw widenError;
+  });
 
-  describe.each([
-    ['the repository files', real],
-    ['a simulated next widening', widened],
-  ])('self-tests on %s', (_name, base) => {
+  const bases: [string, Files][] = [['the repository files', real]];
+  if (widened) bases.push(['a simulated next widening', widened]);
+
+  describe.each(bases)('self-tests on %s', (_name, base) => {
     const { problems: baseProblems, facts } = checkX402Range(base);
-    const { range, lower, upper, matrix, top } = facts!;
+
+    it('the base files agree', () => {
+      expect(baseProblems).toEqual([]);
+    });
+    if (!facts) return;
+
+    const { range, lower, upper, matrix, top } = facts;
     const v = (major: number, minor: number) => `${major}.${minor}.0`;
     const newest = upper[1] - 1;
     const r = escapeRegExp;
 
-    /** A copy of `base` with one text replaced; the replacement must apply */
+    /** A copy of `base` with one edit; the edit must apply */
     const edited = (file: keyof Files, from: string | RegExp, to: string): Files => ({
       ...base,
       [file]: replaced(base[file], from, to, FILE_NAMES[file]),
     });
+    /** Like `edited` for the first match of `from`, and the line the replacement starts on */
+    const editedAt = (file: keyof Files, from: RegExp, to: string): { files: Files; line: number } => {
+      const m = from.exec(base[file]);
+      if (!m) throw new Error(`test setup: "${String(from)}" not found in ${FILE_NAMES[file]}`);
+      const text = base[file].slice(0, m.index) + to + base[file].slice(m.index + m[0].length);
+      return { files: { ...base, [file]: text }, line: lineAt(text, m.index) };
+    };
     const problemsOf = (files: Files) => checkX402Range(files).problems.join('\n');
     const withPeer = (files: Files, peer: string): Files => ({
       ...files,
       packageJson: replaced(files.packageJson, `"${range}"`, `"${peer}"`, 'package.json'),
     });
     const loop = /for v in [^;]+; do/;
-
-    it('the base files agree', () => {
-      expect(baseProblems).toEqual([]);
-    });
 
     it('fails when the @x402/fetch and @x402/evm ranges differ', () => {
       const files = edited('packageJson', `"@x402/evm": "${range}"`, `"@x402/evm": ">=${show(lower)} <${v(upper[0], upper[1] + 7)}"`);
@@ -418,6 +499,13 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
       expect(problems).toMatch(new RegExp(`ci\\.yml line \\d+: the loop installs "@x402/fetch@${r(show(top))}"`));
     });
 
+    it('fails when the loop ignores or skips the payment tests', () => {
+      const ignored = edited('ciYml', /(pnpm vitest run [^\n]*)/, '$1 || true');
+      expect(problemsOf(ignored)).toMatch(/ci\.yml line \d+: the loop must not use "\|\|"/);
+      const skipped = edited('ciYml', /pnpm vitest run [^\n]*/, 'echo skipped');
+      expect(problemsOf(skipped)).toMatch(/ci\.yml line \d+: the loop must have one line "pnpm vitest run /);
+    });
+
     it('fails when the lockfile does not pin the lower bound', () => {
       const raised = `${lower[0]}.${lower[1] + 1}.0`;
       const files = withPeer(base, `>=${raised} <${show(upper)}`);
@@ -426,34 +514,35 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
       expect(problems).toMatch(/pnpm-lock\.yaml line \d+: @x402\/evm is locked/);
     });
 
+    const testedWith = (flags: string) =>
+      new RegExp(`tested\\s+with\\s+\`@x402/\\*\`\\s+${r(show(lower))}\\s+to\\s+${r(show(top))}`, flags);
+
     it('fails when the README "Tested with" text disagrees', () => {
       const stale = v(upper[0], newest - 1);
-      const files = edited('readme', `Tested with \`@x402/*\` ${show(lower)} to ${show(top)}`, `Tested with \`@x402/*\` ${show(lower)} to ${stale}`);
-      expect(problemsOf(files)).toMatch(new RegExp(`README\\.md line \\d+: says tested with .* to ${r(stale)}`));
+      const { files, line } = editedAt('readme', testedWith('i'), `Tested with \`@x402/*\` ${show(lower)} to ${stale}`);
+      expect(problemsOf(files)).toContain(`README.md line ${line}: says tested with ${show(lower)} to ${stale}`);
     });
 
     it('fails when a wrapped README "tested with" line is stale', () => {
       const stale = v(upper[0], newest - 1);
-      const files = edited('readme', `tested with \`@x402/*\` ${show(lower)} to ${show(top)}`, `tested with\n\`@x402/*\` ${show(lower)} to ${stale}`);
-      const line = lineAt(files.readme, files.readme.indexOf('tested with\n'));
+      const { files, line } = editedAt('readme', testedWith('i'), `tested with\n\`@x402/*\` ${show(lower)} to ${stale}`);
       expect(problemsOf(files)).toContain(`README.md line ${line}: says tested with ${show(lower)} to ${stale}`);
     });
 
     it('fails when a README "tested with" is not in the form the test reads', () => {
-      const files = edited('readme', `Tested with \`@x402/*\` ${show(lower)}`, `Tested with @x402 ${show(lower)}`);
-      expect(problemsOf(files)).toMatch(/README\.md line \d+: ".*" is not of the form "tested with/);
+      const { files, line } = editedAt('readme', testedWith('i'), `tested with @x402 ${show(lower)} to ${show(top)}`);
+      expect(problemsOf(files)).toMatch(new RegExp(`README\\.md line ${line}: ".*" is not of the form "tested with`));
     });
 
     it('fails when a wrapped README "peer range" is stale', () => {
       const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
-      const files = edited('readme', `(peer range \`${range}\`)`, `(peer\nrange \`${stale}\`)`);
-      const line = lineAt(files.readme, files.readme.indexOf('(peer\n'));
+      const { files, line } = editedAt('readme', new RegExp(`peer\\s+range\\s+\`${loose(range)}\``, 'i'), `peer\nrange \`${stale}\``);
       expect(problemsOf(files)).toContain(`README.md line ${line}: states peer range "${stale}", package.json has "${range}"`);
     });
 
     it('fails when the README installs a version outside the range', () => {
       const outside = v(upper[0], newest + 1);
-      const files = edited('readme', 'pnpm add @datafund/swarm-provenance @x402/fetch @x402/evm', `pnpm add @datafund/swarm-provenance @x402/fetch@${outside} @x402/evm`);
+      const files = edited('readme', /(pnpm add @datafund\/swarm-provenance\s+@x402\/fetch)(?=\s)/, `$1@${outside}`);
       expect(problemsOf(files)).toMatch(new RegExp(`README\\.md line \\d+: installs @x402 version "${r(outside)}"`));
     });
 
@@ -464,13 +553,19 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
 
     it('fails when the CLAUDE.md peer range line disagrees', () => {
       const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
-      const files = edited('claudeMd', `Peer range \`${range}\``, `Peer range \`${stale}\``);
+      const files = edited('claudeMd', new RegExp(`(peer\\s+range\\s+)\`${loose(range)}\``, 'i'), `$1\`${stale}\``);
       expect(problemsOf(files)).toMatch(new RegExp(`CLAUDE\\.md line \\d+: states peer range "${r(stale)}"`));
+    });
+
+    it('fails when the newest CHANGELOG.md section states another range', () => {
+      const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
+      const { files, line } = editedAt('changelog', new RegExp(`\`${loose(range)}\``), `\`${stale}\``);
+      expect(problemsOf(files)).toContain(`CHANGELOG.md line ${line}: states the range "${stale}", package.json has "${range}"`);
     });
 
     it('fails when the ci.yml comment names another upper bound', () => {
       const stale = v(upper[0], newest - 1);
-      const files = edited('ciYml', `${show(top)} is the upper`, `${stale} is the upper`);
+      const files = edited('ciYml', /\d+\.\d+\.\d+(\s+is the upper)/, `${stale}$1`);
       expect(problemsOf(files)).toMatch(new RegExp(`ci\\.yml line \\d+: the comment names ${r(stale)} as the upper bound`));
     });
   });
