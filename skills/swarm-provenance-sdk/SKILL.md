@@ -204,8 +204,8 @@ When a paid call fails, check these in order:
    the payment. This error always has `error.payment` set, so check it first.
 2. The message says a retry "does not return a valid answer": stop. Report
    `error.payment.transaction` (or the idempotency key) to the user, for the gateway operator.
-3. `error.payment` is set, the error is not a `PaymentOutcomeError`, and `error.code` is not
-   `IDEMPOTENCY_KEY_REUSED`: a payment was sent and may have settled. Do not retry with a new
+3. `error.payment` is set, the error is not a `PaymentOutcomeError`, and `error.code` is
+   neither `IDEMPOTENCY_KEY_REUSED` nor `IDEMPOTENCY_KEY_INVALID`: a payment was sent and may have settled. Do not retry with a new
    request. To retry without paying twice, from the same wallet and within 24 hours, pass
    `error.payment.idempotencyKey` as `idempotencyKey` and `error.payment.stampId` (when set)
    as `stampId`. The error message names both.
@@ -270,7 +270,8 @@ console.log(await chain.verifyOnChain(contentHash)); // true once registered
   `verifyOnChain(hash)` returns a boolean, `getDataRecord(hash)` returns the record, and
   `getDataHashByStorageRef(reference)` returns the hash linked to a reference, or `null`.
 - A hash that is already registered throws `DataAlreadyRegisteredError`. Its `ownedBySigner`
-  says whether your signer owns it.
+  is `true` when the record is yours and `false` when it is someone else's. It is `undefined`
+  when the owner could not be read: check again with `getDataRecord(hash)`.
 - A sent transaction without a receipt in time throws `ReceiptTimeoutError` with `txHash`.
   Resume with `chain.waitForTransaction(error.txHash, error.expected)`. Do not send again.
 - `fromPrivateKey` is for Node.js only. In a browser, use
