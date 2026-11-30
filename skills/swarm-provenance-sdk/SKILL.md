@@ -1,0 +1,244 @@
+---
+name: swarm-provenance-sdk
+description: Use the TypeScript SDK @datafund/swarm-provenance to verify a Swarm provenance receipt, upload data on the free tier or with a capped x402 payment, and anchor its hash on chain; use it when a task asks you to store, verify or anchor provenance data from Node.js or a browser.
+---
+
+# Swarm provenance SDK
+
+`@datafund/swarm-provenance` stores data on the Swarm network through the provenance
+gateway, verifies what it downloads, and anchors data hashes in the DataProvenance contract.
+`ProvenanceClient` talks to the gateway. `ChainClient` (from
+`@datafund/swarm-provenance/chain`) talks to the contract.
+
+This skill needs version 0.7.0 or later. Version 0.6.1 has no payment cap (`maxAmount`), no
+cryptographic check of notary signatures and no `verification` field. Do not pay with 0.6.1.
+
+## Real money
+
+The production gateway, `https://provenance-gateway.datafund.io`, is the default. Its x402
+payments are real USDC on Base mainnet. The software is alpha: there are no guarantees, and
+refunds should not be expected. To test without real money, use the free tier (the default)
+or the staging gateway `https://provenance-gateway.dev.datafund.io` (Base Sepolia, test USDC).
+
+## Safe defaults
+
+- Start with verification (step 1). It needs no wallet and no payment.
+- Then use the free tier (`payment: 'free'`, the default) or the staging gateway.
+- Never spend without the user's explicit approval of the amount. This covers an x402
+  payment, a stamp purchase and any on-chain transaction.
+- Always set `payment.maxAmount` in x402 mode, to the amount the user approved.
+- Never put a private key in a command line, in a file in the repository, or in the
+  conversation. The SDK takes a wallet object, not a key. Read the key in your own code from an
+  environment variable that a secret store or an environment file outside the repository sets.
+  In a browser, use the user's injected wallet.
+
+## Install
+
+```bash
+npm install @datafund/swarm-provenance@^0.7.0
+```
+
+Node.js 18 or later. For anchoring, also install `viem`. For x402 payments, also install
+`@x402/fetch`, `@x402/evm` and `viem` (tested range `>=2.5.0 <2.33.0` for `@x402/*`):
+
+```bash
+npm install viem @x402/fetch @x402/evm
+```
+
+The examples below are ES modules. Save each one as a `.mjs` file and run it with `node`.
+
+## Step 1: verify a receipt
+
+A receipt is a Swarm reference (64 hex characters) to a signed provenance record.
+Verification downloads the record on the free tier and checks it locally.
+
+<!-- TODO(datafund/provenance#33): replace <REFERENCE> with the published demo receipt. -->
+```js
+// verify.mjs
+import { ProvenanceClient } from '@datafund/swarm-provenance';
+
+const client = new ProvenanceClient(); // production gateway, free tier
+const result = await client.downloadDocument('<REFERENCE>');
+console.log({
+  verified: result.verified,
+  expectedSigner: result.verification?.expectedSigner,
+  expectedSignerSource: result.verification?.expectedSignerSource,
+  results: result.verification?.results,
+});
+```
+
+A verified receipt prints `verified: true`, `expectedSignerSource: 'gateway'`,
+`expectedSigner` set to the gateway's notary address, and at least one entry in `results` with
+`valid: true` and `dataHashValid: true`. `result.document` holds the record's JSON data.
+
+How to read the result:
+
+- `verified: true`: at least one signature recovers to the expected notary address over the
+  SHA-256 of the canonical JSON of `data` and the timestamp. Check `verified === true`, not
+  `!== false`.
+- `verified: false`: no valid signature by the expected notary. `verification.error` says why
+  when no notary address was available. Each signature's reason is in `results[i].error`.
+- `verified: undefined`: the record has no signatures, or you passed `verify: false`.
+- A record whose `content_hash` does not match its `data` throws `ProvenanceError` with code
+  `CONTENT_HASH_MISMATCH`. A reference that is not 64 or 128 hex characters throws
+  `INVALID_INPUT` before any request.
+
+The default trusts the gateway that served the record for the notary address. To verify
+independently of it, pass the address you trust:
+`client.downloadDocument(reference, { notaryAddress })`. `expectedSignerSource` is then
+`'option'`.
+
+`downloadDocument()` reads JSON documents (uploaded with `raw: true`). If it throws with the
+message "this is a base64 upload: use download() for base64 uploads", call
+`client.download(reference)`. It returns the same `verified` and `verification` fields, and the
+content as bytes in `file`.
+
+What verification does not prove: the content-hash check is self-consistency only. It does not
+bind the data to the reference you asked for. Notary signatures and on-chain anchors give
+that binding. See [Security model](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#security-model).
+
+## Step 2: upload on the free tier
+
+The free tier sends `X-Payment-Mode: free`. It is rate-limited, and the stamp comes from the
+gateway's pool, free within a shared daily allowance. No wallet is needed.
+
+```js
+// upload-free.mjs
+import { ProvenanceClient } from '@datafund/swarm-provenance';
+
+const client = new ProvenanceClient({ payment: 'free' });
+const result = await client.upload({ note: 'hello' }, { raw: true, sign: 'notary' });
+console.log(result.reference, result.metadata.content_hash, result.expiresAt);
+```
+
+- `raw: true` stores a JSON object as is, so step 1's `downloadDocument()` reads it. Without
+  `raw`, content (a string, bytes or a `Blob`) is base64-encoded; read it with `download()`.
+- `sign: 'notary'` asks the gateway's notary to sign the record.
+- Data is rented storage. It stays available only while its stamp is valid. Pool stamps come
+  with roughly a day left. `expiresAt` is the gateway's estimate, when it knows one.
+- A free-tier limit throws `PaymentRateLimitError`. Wait `error.retryAfterSeconds` seconds.
+  A spent pool allowance throws `StampError` with the gateway's code, for example
+  `DAILY_STAMP_ALLOWANCE_EXHAUSTED`. Do not switch to a paid mode without the user's approval.
+
+## Step 3: paid upload with a cap
+
+x402 mode pays for writes in USDC, from a wallet you provide. Reads stay on the free tier.
+Every payment the gateway asks for must pass the payment policy before anything is signed;
+otherwise the call throws `PaymentRefusedError` and nothing is signed.
+
+1. Get the price, without paying. `uploadBytes` is the size of the request body, which is
+   larger than your content: the SDK base64-encodes content unless you use `raw: true`.
+
+   ```js
+   const prices = await new ProvenanceClient().pricing({ uploadBytes: 2048 });
+   console.log(prices.network, prices.currency, prices.quotes.dataUpload?.priceUsd);
+   ```
+
+2. Tell the user the price, the network and the gateway. Get explicit approval of a maximum
+   amount.
+3. Test on the staging gateway first (Base Sepolia test USDC, the SDK's default network):
+
+```js
+// upload-paid.mjs
+import { ProvenanceClient } from '@datafund/swarm-provenance';
+import { createWalletClient, http, publicActions } from 'viem';
+import { baseSepolia } from 'viem/chains';
+import { privateKeyToAccount } from 'viem/accounts';
+
+const key = process.env.PAYER_PRIVATE_KEY; // set by a secret store, never typed here
+if (!key?.startsWith('0x')) throw new Error('Set PAYER_PRIVATE_KEY (0x-prefixed hex)');
+
+const wallet = createWalletClient({
+  account: privateKeyToAccount(key),
+  chain: baseSepolia,
+  transport: http(),
+}).extend(publicActions);
+
+const client = new ProvenanceClient({
+  gatewayUrl: 'https://provenance-gateway.dev.datafund.io', // staging: test USDC
+  payment: { wallet, maxAmount: '0.05' }, // the amount the user approved
+});
+
+const result = await client.upload({ note: 'hello' }, { raw: true, sign: 'notary' });
+console.log(result.reference, result.payment);
+```
+
+4. For the production gateway (real USDC), change three settings: `chain: base` (from
+   `viem/chains`) in the wallet, no `gatewayUrl` (or the production URL), and
+   `payment: { wallet, network: 'base', maxAmount: '<approved amount>' }`. On Base mainnet
+   `maxAmount` is required: without it, `new ProvenanceClient()` throws
+   `PaymentConfigurationError`. A config left on the default network fails on the production
+   gateway with `PaymentRefusedError` before anything is signed.
+
+Payment settings:
+
+| Option | Default | Use |
+|--------|---------|-----|
+| `maxAmount` | `'1'` on Base Sepolia test USDC; required elsewhere | Largest single payment, in tokens (`'0.05'` = 5 cents) |
+| `network` | `'base-sepolia'` | `'base'` for the production gateway |
+| `payTo` | any | Allowed recipients, for example `[prices.payTo]` |
+| `onBeforePayment` | none | `(payment) => boolean`; return `false` to refuse |
+| `payForPool` | `false` | Also pay for a pool stamp when the free allowance is spent. That is a second payment: ask first |
+
+After a paid call, report `result.payment` to the user: `transaction`, `network` and
+`amountDecimal` (the amount the SDK signed). If `upload()` also paid for its pool stamp, that
+receipt is `result.stampPayment`.
+
+When a paid call fails:
+
+- `error.payment` set: a payment was sent and may have settled. Do not retry with a new
+  request. To retry without paying twice, pass `error.payment.idempotencyKey` as
+  `idempotencyKey` and `error.payment.stampId` as `stampId`. The error message names both.
+- `PaymentOutcomeError`: stop and tell the user. Its `outcome` (`'unknown'`,
+  `'settled_not_delivered'` or `'delivered'`) says what happened to the payment. Do not pay
+  again.
+- `PaymentRefusedError`: nothing was signed. The message names the check that failed.
+
+To upload to a stamp the wallet owns without paying, use an owner proof:
+`client.upload(content, { stampId, ownerSigner: wallet })`. See
+[Owner-proof uploads](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#owner-proof-uploads).
+
+## Step 4: anchor the hash on chain
+
+The DataProvenance contract is deployed on Base Sepolia (`chain: 'base-sepolia'`). The SDK's
+Base mainnet preset has no contract address. Reads need no wallet. A write sends a transaction
+that costs Base Sepolia gas: ask the user before you send one.
+
+```js
+// anchor.mjs
+import { ChainClient, fromPrivateKey } from '@datafund/swarm-provenance/chain';
+
+const key = process.env.ANCHOR_PRIVATE_KEY; // set by a secret store, never typed here
+if (!key?.startsWith('0x')) throw new Error('Set ANCHOR_PRIVATE_KEY (0x-prefixed hex)');
+
+const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
+const chain = new ChainClient({ chain: 'base-sepolia', signer });
+
+const contentHash = '<CONTENT_HASH>'; // result.metadata.content_hash from the upload
+const reference = '<REFERENCE>'; // result.reference from the upload
+console.log((await chain.getBalance()).balanceEth); // show the user before sending
+
+const anchored = await chain.anchor(contentHash, 'dataset', reference);
+console.log(anchored.txHash, anchored.explorerUrl);
+console.log(await chain.verifyOnChain(contentHash)); // true once registered
+```
+
+- `anchor(dataHash, dataType, storageRef?)` registers the hash and links the Swarm reference.
+  `dataType` is 1 to 64 bytes.
+- Read-only checks, with `new ChainClient({ chain: 'base-sepolia' })` and no signer:
+  `verifyOnChain(hash)` returns a boolean, `getDataRecord(hash)` returns the record, and
+  `getDataHashByStorageRef(reference)` returns the hash linked to a reference, or `null`.
+- A hash that is already registered throws `DataAlreadyRegisteredError`. Its `ownedBySigner`
+  says whether your signer owns it.
+- A sent transaction without a receipt in time throws `ReceiptTimeoutError` with `txHash`.
+  Resume with `chain.waitForTransaction(error.txHash, error.expected)`. Do not send again.
+- `fromPrivateKey` is for Node.js only. In a browser, use
+  `fromEip1193Provider(window.ethereum)`.
+
+## More
+
+- [README](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md): full API,
+  payment policy, error codes.
+- [What `verified` means](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#what-verified-means)
+- [Behavior changes since v0.6.1](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md#behavior-changes-since-v061)
+- [CHANGELOG](https://github.com/datafund/swarm_provenance_SDK/blob/main/CHANGELOG.md)

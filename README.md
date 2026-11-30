@@ -5,6 +5,8 @@
 
 TypeScript SDK for storing and retrieving provenance data via the Swarm network.
 
+**For AI agents:** see the [agent skill](skills/swarm-provenance-sdk/SKILL.md) and [AGENTS.md](AGENTS.md).
+
 > **Alpha software.** This SDK and the provenance gateway are alpha. There are no guarantees,
 > and refunds should not be expected. The production gateway (the default) charges real USDC on
 > Base mainnet for paid requests: spend small amounts, and test on the staging gateway or the
