@@ -37,7 +37,8 @@ export interface X402PaymentConfig {
    * CAIP-2 ID (e.g. 'eip155:8453') also works, and implies the v1 name for
    * known chains. Base mainnet requires `maxAmount`. The production gateway
    * (the default) asks for `'base'` (real USDC, so `maxAmount` is required);
-   * the staging gateway asks for `'base-sepolia'` (test USDC, the default).
+   * the staging gateway asks for `'base-sepolia'` (test USDC; this is the
+   * default network).
    */
   network?: 'base' | 'base-sepolia' | `${string}:${string}`;
   /**

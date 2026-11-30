@@ -26,7 +26,7 @@ new ProvenanceClient(config?: ProvenanceClientConfig)
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `wallet` | `PaymentWallet` | required | Signs payment authorizations (viem `WalletClient` with an account, or `toClientEvmSigner()`) |
-| `network` | `'base' \| 'base-sepolia' \| CAIP-2` | `'base-sepolia'` | Network to pay on; selects both x402 identifiers. `'base'` (mainnet) requires `maxAmount`. The production gateway (the default) asks for `'base'` (real USDC, so `maxAmount` is required); the staging gateway asks for `'base-sepolia'` (test USDC, the default) |
+| `network` | `'base' \| 'base-sepolia' \| CAIP-2` | `'base-sepolia'` | Network to pay on; selects both x402 identifiers. `'base'` (mainnet) requires `maxAmount`. The production gateway (the default) asks for `'base'` (real USDC); the staging gateway asks for `'base-sepolia'` (test USDC; this is the default network) |
 | `v1Network` | `string` | implied by `network` | x402 v1 name. Optional for Base and Base Sepolia: derived from `network`, given as a v1 name or a CAIP-2 ID. Required for any other chain (configuration error without it). Alone, a known name (`'base'`) also selects `network`; it must not contradict a known `network` |
 | `maxAmount` | `string` | `'1'` on Base Sepolia with test USDC; **required** elsewhere | Largest single payment, in tokens (`'0.50'`) |
 | `payTo` | `string[]` | any | Allowed recipients |
