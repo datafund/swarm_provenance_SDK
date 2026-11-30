@@ -190,7 +190,7 @@ Payment settings:
 | `maxAmount` | `'1'` on Base Sepolia test USDC; required elsewhere | Largest single payment, in tokens (`'0.05'` = 5 cents) |
 | `network` | `'base-sepolia'` | `'base'` for the production gateway |
 | `payTo` | any | Allowed recipients, for example `[prices.payTo]` |
-| `onBeforePayment` | none | `(payment) => boolean`; return `false` to refuse |
+| `onBeforePayment` | none | `(payment) => boolean \| void \| Promise<boolean \| void>`; returning `false`, or throwing, refuses the payment |
 | `payForPool` | `false` | Also pay for a pool stamp when the free allowance is spent. That is a second payment: ask first |
 
 After a paid call, report `result.payment` to the user: `transaction`, `network` and
@@ -205,10 +205,10 @@ When a paid call fails, check these in order:
 2. The message says a retry "does not return a valid answer": stop. Report
    `error.payment.transaction` (or the idempotency key) to the user, for the gateway operator.
 3. `error.payment` is set, the error is not a `PaymentOutcomeError`, and `error.code` is
-   neither `IDEMPOTENCY_KEY_REUSED` nor `IDEMPOTENCY_KEY_INVALID`: a payment was sent and may have settled. Do not retry with a new
-   request. To retry without paying twice, from the same wallet and within 24 hours, pass
-   `error.payment.idempotencyKey` as `idempotencyKey` and `error.payment.stampId` (when set)
-   as `stampId`. The error message names both.
+   neither `IDEMPOTENCY_KEY_REUSED` nor `IDEMPOTENCY_KEY_INVALID`: a payment was sent and may
+   have settled. Do not retry with a new request. To retry without paying twice, from the
+   same wallet and within 24 hours, pass `error.payment.idempotencyKey` as `idempotencyKey`
+   and `error.payment.stampId` (when set) as `stampId`. The error message names both.
 4. `error.stampPayment` is set and `error.payment` is not: the upload paid nothing, but its
    pool stamp was paid for. Retry with `stampId: error.stampId` only, so you do not pay for
    another stamp. The error message names the stamp.
