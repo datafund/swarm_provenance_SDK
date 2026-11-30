@@ -75,7 +75,8 @@ v2 `eip155:8453`), so it must match the gateway's network: if the gateway asks f
 another network, the request fails with `PaymentRefusedError` naming both, before anything is
 signed. With a plain Base or Base Sepolia config (no `v1Network` or custom asset), the message
 names the setting to change: `network: 'base'` and a `maxAmount` for a Base mainnet gateway,
-`network: 'base-sepolia'` for a Base Sepolia one.
+`network: 'base-sepolia'` for a Base Sepolia one. The other policy checks still apply after
+that.
 
 ```typescript
 // Production gateway, Base mainnet: real USDC. The wallet must be on Base too (viem `base`

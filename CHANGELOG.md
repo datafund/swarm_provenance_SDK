@@ -150,9 +150,10 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `PaymentRefusedError` message also names the other Base network the gateway asks for and the
   setting to change. For a Base mainnet gateway that is `payment.network: 'base'` and
   `payment.maxAmount`, with a pointer to the staging gateway for test USDC. For a Base Sepolia
-  gateway it is `payment.network: 'base-sepolia'`. This is a message change only: the network
-  choice, the defaults (production gateway, Base Sepolia network) and the `refusals` array are
-  unchanged. (#226)
+  gateway it is `payment.network: 'base-sepolia'`. The hint covers only the network: the
+  payment's other checks still apply after the change. This is a message change only: the
+  network choice, the defaults (production gateway, Base Sepolia network) and the `refusals`
+  array are unchanged. (#226)
 - Paid writes send an `Idempotency-Key`, so a retry with the same key does not pay twice.
   `upload()` and `acquireStamp()` take your own key in the `idempotencyKey` option. (#102)
 - Errors after a payment carry `payment.idempotencyKey`, and `payment.stampId` for uploads.

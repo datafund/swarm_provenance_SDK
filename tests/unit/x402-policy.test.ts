@@ -1357,6 +1357,7 @@ describe('the before-signing hook re-checks the EIP-712 domain (#182)', () => {
 describe('a network mismatch names the setting to change (#226)', () => {
   const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
   const STAGING = 'https://provenance-gateway.dev.datafund.io';
+  const OTHER_CHECKS = "The payment's other checks (such as payTo, maxAmount and onBeforePayment) still apply.";
   const v2 = (overrides: Record<string, unknown> = {}) => ({
     scheme: 'exact',
     network: 'eip155:84532',
@@ -1387,7 +1388,8 @@ describe('a network mismatch names the setting to change (#226)', () => {
     expect(error.message).toContain(
       "This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); payment.network is 'base-sepolia' (eip155:84532). " +
         "To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). " +
-        `The staging gateway ${STAGING} takes test USDC on Base Sepolia.`,
+        `The staging gateway ${STAGING} takes test USDC on Base Sepolia. ` +
+        OTHER_CHECKS,
     );
     // No spending value is suggested
     expect(error.message).not.toMatch(/e\.g\./);
@@ -1403,7 +1405,8 @@ describe('a network mismatch names the setting to change (#226)', () => {
     const error = await refusal({ network: 'base', maxAmount: '0.05' });
     expect(error.message).toContain(
       "This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); payment.network is 'base' (eip155:8453). " +
-        "To pay there, set payment.network: 'base-sepolia'.",
+        "To pay there, set payment.network: 'base-sepolia'. " +
+        OTHER_CHECKS,
     );
     expect(error.message).not.toContain('required on mainnet');
   });
@@ -1434,6 +1437,21 @@ describe('a network mismatch names the setting to change (#226)', () => {
     accepts = offers();
     await client(hinted).upload('hello', { stampId: STAMP });
     expect(payments()).toBe(1);
+  });
+
+  it("the hint addresses only the network: the payment's other checks still apply after it", async () => {
+    const payTo = ['0x2222222222222222222222222222222222222222'];
+    accepts = [baseV1()];
+    const first = await refusal({ payTo });
+    expect(first.message).toContain("set payment.network: 'base' and payment.maxAmount");
+    expect(first.message).toContain(OTHER_CHECKS);
+
+    seen = [];
+    const second = await refusal({ payTo, network: 'base', maxAmount: '1' });
+    expect(second.refusals).toHaveLength(1);
+    expect(second.refusals[0]!.reasons).toEqual([`recipient ${GATEWAY_PAYTO} is not in payment.payTo`]);
+    expect(second.message).not.toContain('asks for payment on');
+    expect(second.message).not.toContain(OTHER_CHECKS);
   });
 
   it('a custom configured network with a Base offer: no hint, the message as before', async () => {

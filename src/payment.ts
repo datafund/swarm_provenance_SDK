@@ -656,6 +656,9 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
 /** The public staging gateway (Base Sepolia, test USDC), as documented in the README */
 const STAGING_GATEWAY_URL = 'https://provenance-gateway.dev.datafund.io';
 
+/** The hint addresses only the network: every other check still applies after it (#226) */
+const OTHER_CHECKS = "The payment's other checks (such as payTo, maxAmount and onBeforePayment) still apply.";
+
 /**
  * The setting to change when a 402 offers only the other Base network (#226);
  * undefined otherwise. Message only: it changes nothing about what is paid.
@@ -683,13 +686,13 @@ function networkMismatchHint(
     return (
       `This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); ${configured}. ` +
       `To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). ` +
-      `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia.`
+      `The staging gateway ${STAGING_GATEWAY_URL} takes test USDC on Base Sepolia. ${OTHER_CHECKS}`
     );
   }
   if (configuredName === 'base' && offered.has('base-sepolia')) {
     return (
       `This gateway asks for payment on 'base-sepolia' (Base Sepolia, eip155:84532, test USDC); ${configured}. ` +
-      `To pay there, set payment.network: 'base-sepolia'.`
+      `To pay there, set payment.network: 'base-sepolia'. ${OTHER_CHECKS}`
     );
   }
   return undefined;
