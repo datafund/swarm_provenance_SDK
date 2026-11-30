@@ -830,6 +830,12 @@ await chain.transferOwnership(dataHash, newOwnerAddress);
 await chain.setDelegate(delegateAddress, true);   // authorize
 await chain.setDelegate(delegateAddress, false);  // revoke
 
+// Link a storage reference (e.g. a Swarm reference) to a hash that is already registered.
+// Owner only, and only once: the contract reverts if the record already has a reference
+// or the reference is linked to another record
+await chain.setStorageRef(dataHash, swarmReference);
+// => { txHash, blockNumber, gasUsed, explorerUrl, dataHash, storageRef }
+
 // Batch operations
 await chain.batchAnchor([
   { dataHash: hash1, dataType: 'dataset' },
@@ -846,7 +852,7 @@ the contract would revert on: a zero data hash or merge source hash; a data type
 or over 64 UTF-8 bytes (a data type of only whitespace is refused too: stricter than the
 contract, which requires only a non-empty byte string); a transformation description that is empty or over 256 UTF-8 bytes; a `storageRef` equal
 to its data hash, or an encrypted (128 hex) Swarm reference, which does not fit the contract's
-`bytes32`; duplicate hashes or storage references in one `batchAnchor()` call; duplicate merge
+`bytes32`; the zero `storageRef` in `setStorageRef()`; duplicate hashes or storage references in one `batchAnchor()` call; duplicate merge
 sources, or a merge's new hash among its sources; a transformation from a hash to itself; a
 status other than 0, 1 or 2; a hash repeated in one `batchSetDataStatus()` call with the status
 its previous entry in that call already sets; the zero address as owner, new owner or delegate;

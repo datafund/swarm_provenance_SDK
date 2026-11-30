@@ -237,7 +237,7 @@ export class PaymentRefusedError extends PaymentError {
  *   or may not have been collected. Check `payment.nonce` on-chain before paying again.
  * - `IDEMPOTENCY_KEY_SETTLED_PENDING` (`outcome: 'settled_not_delivered'`): the
  *   first attempt was paid (`payment.transaction`) and its result is not
- *   available. Ask the gateway operator for the result or a refund.
+ *   available. Ask the gateway operator for the result; refunds should not be expected.
  * - `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` (`outcome: 'delivered'`): the first
  *   attempt succeeded and was paid once, but the gateway kept no copy of its
  *   response. The operation worked: do not pay for it again.

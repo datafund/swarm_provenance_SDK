@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { toFunctionSelector } from 'viem';
 import {
   encodeRegisterData,
   encodeRegisterDataFor,
@@ -13,6 +14,7 @@ import {
   encodeTransferDataOwnership,
   encodeBatchRegisterData,
   encodeGetDataHashByStorageRef,
+  encodeSetStorageRef,
 } from '../../../src/chain/contract.js';
 import type { Hex, Address } from '../../../src/chain/types.js';
 
@@ -118,6 +120,13 @@ describe('contract encoders', () => {
       const result = encodeGetDataHashByStorageRef(STORAGE_REF);
       expect(result).toMatch(/^0x/);
       expect(result.length).toBeGreaterThan(10);
+    });
+
+    it('encodeSetStorageRef returns the selector, then the data hash and the storage ref', () => {
+      const result = encodeSetStorageRef(SAMPLE_HASH, STORAGE_REF);
+      expect(result).toBe(
+        `${toFunctionSelector('setStorageRef(bytes32,bytes32)')}${SAMPLE_HASH.slice(2)}${STORAGE_REF.slice(2)}`,
+      );
     });
   });
 

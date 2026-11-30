@@ -125,6 +125,13 @@ export interface DelegateResult extends TransactionResult {
   authorized: boolean;
 }
 
+/** Result of a setStorageRef operation */
+export interface StorageRefResult extends TransactionResult {
+  dataHash: string;
+  /** Storage reference (e.g. Swarm reference) now linked on-chain */
+  storageRef: string;
+}
+
 /** Result of a batch operation */
 export interface BatchResult extends TransactionResult {
   count: number;

@@ -45,6 +45,7 @@ import {
   encodeRecordMergeTransformation,
   encodeSetDataStatus,
   encodeSetDelegate,
+  encodeSetStorageRef,
   encodeTransferDataOwnership,
   encodeBatchRegisterData,
   encodeBatchRecordAccess,
@@ -67,6 +68,7 @@ import type {
   StatusResult,
   TransferResult,
   DelegateResult,
+  StorageRefResult,
   BatchResult,
   TransactionResult,
   DataStatus,
@@ -1007,6 +1009,37 @@ export class ChainClient {
       ...receipt,
       delegate: delegateAddress,
       authorized,
+    };
+  }
+
+  /**
+   * Link a storage reference (e.g. Swarm reference) to a data hash that is
+   * already registered (the contract's setStorageRef). It can be set once: the
+   * contract reverts if the record already has one ('Storage ref already set'),
+   * if the reference is linked to another record ('Storage ref already mapped'),
+   * or if the signer does not own the record ('Not the owner').
+   * Requires a signer (the record's owner).
+   */
+  async setStorageRef(dataHash: string, storageRef: string): Promise<StorageRefResult> {
+    this.requireSigner();
+
+    const hash = normalizeHash(dataHash);
+    const normalizedStorageRef = normalizeStorageRef(storageRef);
+    // The contract reverts on the zero reference: 'Invalid storage ref'
+    if (normalizedStorageRef === ZERO_BYTES32) {
+      throw new ChainValidationError('Invalid storageRef: the zero reference cannot be linked');
+    }
+    validateStorageRefFor(hash, normalizedStorageRef);
+    const data = encodeSetStorageRef(hash, normalizedStorageRef);
+
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'StorageRefLinked' }, target);
+
+    return {
+      ...receipt,
+      dataHash: hash,
+      storageRef: normalizedStorageRef,
     };
   }
 

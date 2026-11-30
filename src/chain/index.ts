@@ -27,6 +27,7 @@ export type {
   StatusResult,
   TransferResult,
   DelegateResult,
+  StorageRefResult,
   BatchResult,
 } from './types.js';
 
