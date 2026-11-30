@@ -36,10 +36,8 @@ pnpm add @datafund/swarm-provenance @x402/fetch @x402/evm viem
 ```
 
 The SDK is tested with `@x402/*` 2.5.0 to 2.32.0 (peer range `>=2.5.0 <2.33.0`). A newer
-`@x402/*` version is outside that range until it has been tested. pnpm installs the newest
-version and warns about the unmet peer. npm installs the newest tested version instead, and
-refuses (`ERESOLVE`) a newer version you name or already have, unless you pass
-`--legacy-peer-deps`.
+`@x402/*` version is outside that range until it has been tested, and package managers report
+it as an unmet peer dependency.
 
 ## Quick Start
 

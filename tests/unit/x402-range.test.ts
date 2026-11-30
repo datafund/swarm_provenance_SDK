@@ -138,7 +138,8 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
     return { problems: [`package.json: not valid JSON (${String(error)})`] };
   }
   const peerLine = (name: string) => {
-    const i = files.packageJson.indexOf(`"${name}": ">=`);
+    const block = files.packageJson.indexOf('"peerDependencies"');
+    const i = block < 0 ? -1 : files.packageJson.indexOf(`"${name}":`, block);
     return i < 0 ? 1 : lineAt(files.packageJson, i);
   };
   const fetchRange = pkg.peerDependencies?.['@x402/fetch'];
@@ -210,9 +211,12 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
     at('ciYml', loopLine, 'no "done" line closes the loop');
   } else {
     const body = stepText.slice(loopStart, loopStart + doneAt.index);
-    const installs = findAll(body, /^.*$/gm).filter(({ m }) => m[0].includes('@x402/fetch@$v') && m[0].includes('@x402/evm@$v'));
+    const installs = findAll(body, /^ *pnpm add -D( [^ \n]+)+ *$/gm).filter(({ m }) => {
+      const words = m[0].trim().split(' ');
+      return words.includes('@x402/fetch@$v') && words.includes('@x402/evm@$v');
+    });
     if (installs.length !== 1) {
-      at('ciYml', loopLine + 1, 'the loop must have one line that installs both "@x402/fetch@$v" and "@x402/evm@$v"');
+      at('ciYml', loopLine + 1, 'the loop must have one line "pnpm add -D @x402/fetch@$v @x402/evm@$v"');
     }
     for (const { m, line } of findAll(body, /@x402\/[a-z-]+@(?!\$v\b)\S*/g)) {
       at('ciYml', loopLine + line - 1, `the loop installs "${m[0]}"; it must install @x402 packages at the loop version ($v)`);
@@ -462,7 +466,9 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
 
     it('fails on a peer range it does not understand', () => {
       const files = withPeer(base, `^${show(lower)}`);
-      expect(problemsOf(files)).toMatch(/package\.json line \d+: .*not of the form/);
+      const block = files.packageJson.indexOf('"peerDependencies"');
+      const line = lineAt(files.packageJson, files.packageJson.indexOf('"@x402/fetch":', block));
+      expect(problemsOf(files)).toMatch(new RegExp(`package\\.json line ${line}: .*not of the form`));
     });
 
     it('fails when the loop line is missing', () => {
@@ -495,8 +501,13 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
     it('fails when the loop installs a package at a fixed version', () => {
       const files = edited('ciYml', '@x402/fetch@$v', `@x402/fetch@${show(top)}`);
       const problems = problemsOf(files);
-      expect(problems).toMatch(/ci\.yml line \d+: the loop must have one line that installs both/);
+      expect(problems).toMatch(/ci\.yml line \d+: the loop must have one line "pnpm add -D /);
       expect(problems).toMatch(new RegExp(`ci\\.yml line \\d+: the loop installs "@x402/fetch@${r(show(top))}"`));
+    });
+
+    it('fails when the install line in the loop is commented out', () => {
+      const files = edited('ciYml', /^( *)(pnpm add -D [^\n]*)$/m, '$1# $2');
+      expect(problemsOf(files)).toMatch(/ci\.yml line \d+: the loop must have one line "pnpm add -D /);
     });
 
     it('fails when the loop ignores or skips the payment tests', () => {
@@ -547,7 +558,7 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
     });
 
     it('fails when the publish.yml comment misses a tested version', () => {
-      const files = edited('publishYml', /(# The ci\.yml matrix:.*?)\d+\.\d+\.\d+/, '$1');
+      const files = edited('publishYml', /(# The ci\.yml matrix:[\s\S]*?)\d+\.\d+\.\d+/, '$1');
       expect(problemsOf(files)).toMatch(/publish\.yml line \d+: the comment lists @x402/);
     });
 
