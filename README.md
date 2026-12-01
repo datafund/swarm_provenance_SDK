@@ -795,7 +795,7 @@ await chain.getProvenanceChainResult(dataHash, 10);
 //    child that was not visited (or its parents could not be looked up); truncated lists those
 //    nodes. A lineage exactly maxDepth deep is complete. Costs one extra call per node at maxDepth.
 
-// Detect lineage support: true on contract v2 to v4, false on v1
+// Detect lineage support: true on contract v2 to v4; false on v1 or if the read fails
 await chain.supportsTransformationLinks();  // => boolean
 
 // Health check and balance
@@ -857,7 +857,7 @@ await chain.batchSetDataStatus([
 ]);
 ```
 
-**Input checks.** These checks are new in 0.7.0 (unreleased). Writes refuse, with `ChainValidationError` and before any network call, input
+**Input checks.** Most of these checks are new in 0.7.0 (unreleased). 0.6.1 already refused an empty or whitespace-only data type in `anchor()`, `anchorFor()` and `batchAnchor()`. See [Behavior changes since v0.6.1](#behavior-changes-since-v061). Writes refuse, with `ChainValidationError` and before any network call, input
 the contract would revert on: a zero data hash or merge source hash; a data type that is empty
 or over 64 UTF-8 bytes (a data type of only whitespace is refused too: stricter than the
 contract, which requires only a non-empty byte string); a transformation description that is empty or over 256 UTF-8 bytes; a `storageRef` equal

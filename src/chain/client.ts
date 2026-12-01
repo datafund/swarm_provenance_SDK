@@ -603,7 +603,7 @@ export class ChainClient {
 
   /**
    * Detect whether the connected contract supports transformation links (getTransformationLinks).
-   * Returns true for contract v2 to v4, false for v1 (does not throw).
+   * Returns true for contract v2 to v4; false for v1 or if the read fails (does not throw).
    */
   async supportsTransformationLinks(): Promise<boolean> {
     try {

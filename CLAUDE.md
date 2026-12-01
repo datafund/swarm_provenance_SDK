@@ -389,13 +389,13 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 ### Contract
 
 - **Contract**: DataProvenance v4 on Base Sepolia (the contract repository names its deployments v1 to v4)
+- **v4 address**: `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`
 - **v1**: `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`. It has only `recordTransformation`.
 - **v1 links**: v1 stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event.
 - **v2**: `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`. It has all five lineage functions.
 - **v3**: `0xb309dDe00819668ac74075813108659d4332D2cC`. It has all five lineage functions.
 - **Preset per release**: 0.1.0 to 0.4.0 use v1, 0.5.x uses v2, 0.6.1 and later use v4.
 - **"v2" in code**: `supportsTransformationLinks` and `TransformationLink` mean contract v2 and later.
-- **Address**: `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`
 - **RPC**: `base-sepolia-rpc.publicnode.com`, falling back to `base-sepolia.gateway.tenderly.co` then `sepolia.base.org` (`PRESET_RPC_FALLBACKS`, applied only for `chain: 'base-sepolia'`, never via spread presets). `sepolia.base.org` is last because it has had partial outages where `eth_chainId` answers but `eth_call` returns 503 (#101). Never health-probe with `eth_chainId`/`eth_blockNumber`.
 - **Explorer**: https://sepolia.basescan.org/address/0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322
 
@@ -415,7 +415,7 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 | `getChildHashes(hash)` | Read | No | Get child hashes (lightweight) |
 | `getProvenanceChain(hash, maxDepth?)` | Read | No | BFS traversal of provenance DAG; records carry `parents` (undefined at maxDepth; `parents` is new in 0.7.0) and `transformationLinks` (children). BFS order, not topological |
 | `getProvenanceChainResult(hash, maxDepth?)` | Read | No | New in 0.7.0 (unreleased). Same traversal, returns `{ records, complete, truncated }` (#123). Also looks up parents of nodes at maxDepth: a node is truncated only if it has an unvisited parent or child, or that lookup fails (fail closed). `getProvenanceChain` skips that lookup |
-| `supportsTransformationLinks()` | Read | No | True on contract v2 to v4, false on v1 |
+| `supportsTransformationLinks()` | Read | No | True on contract v2 to v4; false on v1 or if the read fails |
 | `healthCheck()` | Read | No | Check RPC can serve contract reads (probes a real `eth_call`) |
 | `waitForTransaction(txHash, { event?, count?, timeout? })` | Read | No | Wait for a sent tx and check it emitted the expected event |
 | `getBalance()` | Read | Yes | Get signer's ETH balance |
