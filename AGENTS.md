@@ -27,6 +27,8 @@ Safe defaults:
   in the repository or the conversation. The SDK takes a wallet object. The user sets the
   environment variable outside the conversation (or as a secret reference their shell
   resolves); your code only reads `process.env`. In a browser, use the user's injected wallet.
+- Alpha software; anchoring is on Base Sepolia (testnet); see the Status and Regulations
+  sections of the skill, including the rule on personal data.
 
 ## Working on this repository
 
