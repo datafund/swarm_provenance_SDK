@@ -8,8 +8,8 @@ Instructions for AI agents that use this package or work on this repository.
 network through the provenance gateway, verifies downloaded records and their notary
 signatures, and anchors data hashes in the DataProvenance contract on Base Sepolia. The
 skill [`skills/swarm-provenance-sdk/SKILL.md`](skills/swarm-provenance-sdk/SKILL.md) walks
-through install, verification, free and paid uploads, and anchoring. It needs version 0.7.0 or
-later.
+through install, verification, free and paid uploads, anchoring, and how to record lineage
+(transformations and merges). It needs version 0.7.0 or later.
 
 The production gateway (the default) charges real USDC on Base mainnet for x402 payments.
 

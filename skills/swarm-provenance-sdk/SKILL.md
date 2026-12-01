@@ -1,6 +1,6 @@
 ---
 name: swarm-provenance-sdk
-description: Use the TypeScript SDK @datafund/swarm-provenance to verify a Swarm provenance receipt, upload data on the free tier or with a capped x402 payment, and anchor its hash on chain; use it when a task asks you to store, verify or anchor provenance data from Node.js or a browser.
+description: Use the TypeScript SDK @datafund/swarm-provenance to verify a Swarm provenance receipt, upload data on the free tier or with a capped x402 payment, anchor its hash on chain, or record lineage (transformations and merges); use it when a task asks you to store, verify or anchor provenance data from Node.js or a browser.
 ---
 
 # Swarm provenance SDK
@@ -301,15 +301,71 @@ Lineage records link a new data hash to its parents: a transformation (one paren
 first, as for anchoring.
 
 - `recordTransformation(originalHash, newHash, description)` and
-  `mergeTransform(sourceHashes, newHash, description, newDataType?)` write them. The contract
-  registers `newHash` itself: do not anchor it first, or the SDK refuses the write.
-- `getProvenanceChain(hash, maxDepth?)` reads the lineage graph without a wallet.
+  `mergeTransform(sourceHashes, newHash, description, newDataType?)` write them.
+- Every parent (the original hash, or every merge source) must already be anchored by the
+  signer's address and have status `ACTIVE`. Anchor it first with `anchor()`. The SDK does not
+  check ownership or status before sending, so the transaction reverts if a parent fails
+  this.
+- `newHash` must not be registered: the contract registers it. Do not anchor it first, or the
+  SDK refuses the write.
+- `description` is 1 to 256 UTF-8 bytes; anything else throws `ChainValidationError`.
+
+First run a read-only check of the parent. Show its output to the user and ask for approval.
+
+```js
+// lineage-check.mjs
+import { ChainClient, DataStatus, fromPrivateKey } from '@datafund/swarm-provenance/chain';
+
+// The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
+const key = process.env.ANCHOR_PRIVATE_KEY;
+if (!key?.startsWith('0x')) throw new Error('ANCHOR_PRIVATE_KEY is not set: ask the user to set it');
+
+const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
+const chain = new ChainClient({ chain: 'base-sepolia', signer });
+
+const originalHash = '<ORIGINAL_HASH>'; // anchored parent
+const newHash = '<NEW_HASH>'; // content_hash of the transformed data, not anchored
+if (!(await chain.verifyOnChain(originalHash))) throw new Error('Parent not anchored: anchor() it first');
+const record = await chain.getDataRecord(originalHash);
+const me = (await signer.getAddress()).toLowerCase();
+console.log('parent owned by signer:', record.owner.toLowerCase() === me);
+console.log('parent active:', record.status === DataStatus.ACTIVE);
+console.log('new hash unregistered:', !(await chain.verifyOnChain(newHash)));
+console.log('balance:', (await chain.getBalance()).balanceEth);
+```
+
+Run the send script only after the user approves:
+
+```js
+// lineage-send.mjs
+import { ChainClient, fromPrivateKey } from '@datafund/swarm-provenance/chain';
+
+// The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
+const key = process.env.ANCHOR_PRIVATE_KEY;
+if (!key?.startsWith('0x')) throw new Error('ANCHOR_PRIVATE_KEY is not set: ask the user to set it');
+
+const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
+const chain = new ChainClient({ chain: 'base-sepolia', signer });
+
+const result = await chain.recordTransformation('<ORIGINAL_HASH>', '<NEW_HASH>', 'anonymised copy');
+console.log(result.txHash, result.explorerUrl, result.newHash);
+```
+
+The result has `txHash`, `blockNumber`, `gasUsed`, `explorerUrl`, `originalHash`, `newHash`
+and `description`. To link the new hash to its Swarm reference, send a separate
+`setStorageRef(newHash, reference)` transaction: owner only, once per record, and with the
+same approval rule.
+
+Reading needs no wallet:
+
+- `getProvenanceChain(hash, maxDepth?)` reads the lineage graph.
   `getTransformationParents(hash)` and `getTransformationLinks(hash)` read one step.
 - New in 0.7.0: `getProvenanceChainResult(hash, maxDepth?)`, which also says whether
   `maxDepth` cut the graph off (`complete`, `truncated`), and the `parents` field on the
   records. The other functions are also in 0.6.1.
-- The `base-sepolia` preset's contract supports transformation links and merges. For a custom
-  `contractAddress`, check with `supportsTransformationLinks()` first.
+- The `base-sepolia` preset supports transformation links and merges. Merges need a contract
+  with merge support (v2 or later). For a custom `contractAddress`, check with
+  `supportsTransformationLinks()` first.
 
 See [Read operations](../../README.md#read-operations-no-signer-required) and
 [Write operations](../../README.md#write-operations-signer-required) in the README.
