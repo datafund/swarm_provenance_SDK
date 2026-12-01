@@ -425,6 +425,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `docs/api.md` say that refunds should not be expected, as the README does. They no longer
   mention asking for a refund. The error code and type are unchanged, and a unit test keeps the
   wording in step with the README.
+- The README and doc comments name the DataProvenance contract versions v1 to v4, as the
+  contract repository does, and say which versions support lineage. The default Base Sepolia
+  contract is v4. The README feature list links to the lineage reads and writes. (#238)
 
 ### CI and repository
 
