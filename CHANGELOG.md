@@ -6,8 +6,8 @@ the git tags (`v0.1.0` to `v0.6.1`).
 ## 0.7.0
 
 This release contains the fixes from the 2026-09 audit. Version 0.6.1 was published on
-2026-04-08 and has none of them. The full list of behavior changes, with details, is in the
-README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-v061).
+2026-04-08 and has none of them. This file is the complete list of changes. The README section
+[Behavior changes since v0.6.1](README.md#behavior-changes-since-v061) summarizes the main ones.
 
 ### Breaking changes
 
@@ -96,9 +96,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `poolStatus()` also throw it for a success body that cannot be read, is not a JSON object, or
   lacks the fields the method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned
   empty values. `download()` and `downloadDocument()` report a record with no `data` field or no
-  string `content_hash` as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH`. `pricing()`, `acquireStamp()` and
-  `upload()` now check the fields they read too. `pricing()` needs a boolean `x402_enabled`, and
-  optional fields of the right type when present. `acquireStamp()` needs a `batch_id` of 64 hex
+  string `content_hash` as `INVALID_RESPONSE`, not a raw `TypeError` or `CONTENT_HASH_MISMATCH`.
+  `pricing()`, `acquireStamp()` and `upload()` now check the fields they read too. `pricing()`
+  needs a boolean `x402_enabled`, and optional fields of the right type when present. `acquireStamp()` needs a `batch_id` of 64 hex
   characters, a number `depth` and a string `size_name`. `upload()` needs a `reference` of 64 or
   128 hex characters, with an optional `0x` prefix. Before, a body of `null` threw a raw
   `TypeError`, `acquireStamp()` could return `batchId: undefined`, and `upload()` then sent that
@@ -108,7 +108,7 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   leaves them out, and `INVALID_RESPONSE` when they are not booleans. A pool `batch_id` is
   lowercased, as a caller's `stampId` is (#168). If the request was paid, the error carries
   `error.payment`. After a paid `upload()` or `acquireStamp()`, an `INVALID_RESPONSE` for a
-  200 body that is valid JSON of the wrong shape no longer advises a retry with the same
+  200 body that is valid JSON of the wrong shape does not advise a retry with the same
   idempotency key, whether the caller passed the key or the SDK generated it in x402 mode. That
   body is the gateway's own answer, so the retry does not return a valid answer: it gets the same
   answer again, or `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` when the gateway did not store it. The
@@ -130,8 +130,8 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `DocumentDownloadResult` gain a required `format` field, so hand-built objects of these types
   no longer typecheck without it. See Verification. (#241)
 - `download()` reports a record with non-string `data` and a `content_hash` that matches
-  neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. Before, it was
-  `INVALID_RESPONSE`. (#241)
+  neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. In 0.6.1 such a
+  record threw a raw `TypeError`. (#241)
 - `fromPrivateKey()` throws `ChainConfigurationError` instead of viem's plain `Error` for an
   invalid private key or an empty `rpcUrl`. See Chain. (#202)
 
@@ -193,9 +193,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 - x402 v2 shapes. A 402 message names the price from the `PAYMENT-REQUIRED` header when that
   decodes to a payment request, else from the body's top level, else its `detail`. So a v2 402
   that sends the price only in the header now names it, and a 402 with both (the gateway's
-  planned dual mode) names the v2 price the library pays. A header that decodes to a JSON object without a readable
-  `x402Version` and `accepts` is not a payment request: the message then names the body's price,
-  while x402 mode refuses that 402 with `PaymentRefusedError` and pays nothing. (#167, #209)
+  planned dual mode) names the v2 price the library pays. A header that decodes to a JSON
+  object without a readable `x402Version` and `accepts` is not a payment request: the message
+  then names the body's price, while x402 mode refuses that 402 with `PaymentRefusedError` and pays nothing. (#167, #209)
 - `payment.network` and `error.payment.network` have one format: the x402 v1 name
   (`'base-sepolia'`, `'base'`, or `payment.v1Network`), whichever x402 version paid. A v2
   receipt's `'eip155:84532'` is reported as `'base-sepolia'`. 402 price messages name networks
@@ -240,9 +240,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
     behaved this way.
   - Raw records written by SDK 0.6.x or earlier (`content_hash` over `JSON.stringify(data)`)
     are still accepted by both methods. The CLI does not accept them.
+  - `downloadDocument()` keeps `metadata.encryption`, as `download()` does. 0.6.1 dropped it.
 
-  This replaces the 0.7.0 error hints that named the other method for a record in its format
-  (#190). (#241)
+  In 0.6.1, `download()` rejected a raw record and `downloadDocument()` a base64 record. (#241)
 - The README and docs state only the guarantees the code gives. The content-hash check is a
   self-consistency check only. (#122, #123)
 
@@ -383,13 +383,13 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   the normal backoff. Before, `"1.5"` was read as 1 second. (#123)
 - A `Retry-After` delta-seconds value above `Number.MAX_SAFE_INTEGER` is treated as unreadable:
   `retryAfterSeconds` is undefined, a retry uses the normal backoff, and an
-  `IDEMPOTENCY_KEY_IN_PROGRESS` retry waits the 5 s default (before, 30 s). Before, such a value
-  was reported as, for example, `1e+23`. (#185)
+  `IDEMPOTENCY_KEY_IN_PROGRESS` retry waits the 5 s default. Before, such a value was reported
+  as, for example, `1e+23`. (#185)
 - The 429 retry waits at most 60 seconds for `Retry-After`. When a readable header asks for
   more, the SDK does not wait or retry: it throws the 429 error at once, with the same class
-  and code as when the retries run out. Before, it waited as long as the header said, also for
-  a date far in the future. `health()` returns `false` at once for such a 429. Before, it waited and
-  retried, and could return `true`. (#161)
+  and code as when the retries run out. Before, it waited as long as a delta-seconds header
+  said; a date was read as `NaN`, and the retry did not wait. `health()` returns `false` at once
+  for such a 429. Before, it waited and retried, and could return `true`. (#161)
 - Errors from a 429 with a readable `Retry-After` have `retryAfterSeconds`, the wait in seconds.
   This includes `GatewayConnectionError` and `StampError`, not only `PaymentRateLimitError`.
   (#161)
@@ -432,11 +432,15 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   - Notary verification: `recoverSigner`, `computeNotaryDataHash`, `NOTARY_MESSAGE_FORMAT`,
     and the types `SignatureCheck` and `SignatureVerification` (#113).
   - Canonical JSON: `canonicalizeJsonText`, `canonicalizeJsonValue` (#114).
+  - Records: the type `RecordFormat` (#241).
   - Pricing and owner proof: `Pricing`, `PricingOptions`, `PriceQuote`, `OwnerSigner`,
     `ownerProofMessage` (#124).
 - New exports from `@datafund/swarm-provenance/chain`: `PRESET_RPC_FALLBACKS` (#101),
   `ReceiptTimeoutError` (#117), `rpcErrorMessage` (#118), and the types `ProvenanceChainResult`
-  (#123) and `ExpectedEvent` (#116).
+  (#123), `ExpectedEvent` (#116) and `StorageRefResult` (#148).
+- `verifyDataHash()`, `verifySignature()` and `verifyAllSignatures()` accept a `DocumentMetadata`
+  and an optional exact `canonicalData` text. `verifyAllSignatures()` results include
+  `dataHashValid` and `recoveredAddress` for each signature. (#113, #114)
 
 ### Documentation
 
