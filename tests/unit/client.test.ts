@@ -2092,8 +2092,9 @@ describe('success bodies that are not the expected shape (#179)', () => {
 
   it.each([
     ['download', 'direct body without content_hash', { data: 'aGVsbG8=', stamp_id: 's' }],
-    ['download', 'direct body whose data is not a string', { data: 42, content_hash: '0'.repeat(64) }],
-    ['download', 'wrapped body whose metadata.data is not a string', { metadata: { data: 42, content_hash: '0'.repeat(64) } }],
+    ['download', 'direct body without a data field', { content_hash: '0'.repeat(64), stamp_id: 's' }],
+    ['download', 'direct body whose content_hash is not a string', { data: { a: 1 }, content_hash: 42 }],
+    ['download', 'wrapped body without metadata.content_hash', { metadata: { data: 42 } }],
     ['downloadDocument', 'direct body without a data field', { content_hash: '0'.repeat(64), stamp_id: 's' }],
     ['downloadDocument', 'direct body whose content_hash is not a string', { data: { a: 1 }, content_hash: 42 }],
     ['downloadDocument', 'wrapped body without metadata.content_hash', { metadata: { data: { a: 1 } } }],
@@ -2426,10 +2427,12 @@ describe('pricing(), acquireStamp() and upload() success bodies that are not the
   });
 });
 
-describe('wrong download method for the record format (#190)', () => {
+describe('both record formats in both download methods (#241)', () => {
   const REF = 'abcd1234'.repeat(8);
-  const TO_DOCUMENT = /use downloadDocument\(\) for raw uploads/;
-  const TO_DOWNLOAD = /use download\(\) for base64 uploads/;
+  // Hardhat account #0, the notary of the gateway-signed fixtures (tests/fixtures/notary/generate.py)
+  const NOTARY = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
+  const fixture = (name: string) => readFileSync(new URL(`../fixtures/notary/${name}`, import.meta.url), 'utf8');
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
   beforeEach(() => {
     mockFetch.mockReset();
@@ -2462,11 +2465,23 @@ describe('wrong download method for the record format (#190)', () => {
     }
   }
 
-  async function failure(method: 'download' | 'downloadDocument', body: string, browser = false): Promise<ProvenanceError> {
+  /** download() with a pinned notary, so the only request is the one for the record */
+  async function viaDownload(body: string, browser = false) {
     mockFetch.mockResolvedValueOnce(ok(body));
-    const client = new ProvenanceClient();
-    const run = () => (method === 'download' ? client.download(REF) : client.downloadDocument(REF)).catch((e: unknown) => e);
-    const error = await (browser ? withoutBuffer(run) : run());
+    const run = () => new ProvenanceClient().download(REF, { notaryAddress: NOTARY });
+    return browser ? withoutBuffer(run) : run();
+  }
+
+  async function viaDownloadDocument(body: string, browser = false) {
+    mockFetch.mockResolvedValueOnce(ok(body));
+    const run = () => new ProvenanceClient().downloadDocument(REF, { notaryAddress: NOTARY });
+    return browser ? withoutBuffer(run) : run();
+  }
+
+  async function failure(method: 'download' | 'downloadDocument', body: string, browser = false): Promise<ProvenanceError> {
+    const error = await (method === 'download' ? viaDownload(body, browser) : viaDownloadDocument(body, browser)).catch(
+      (e: unknown) => e
+    );
     expect(error).toBeInstanceOf(ProvenanceError);
     return error as ProvenanceError;
   }
@@ -2476,46 +2491,143 @@ describe('wrong download method for the record format (#190)', () => {
     return JSON.stringify(signatures === undefined ? { metadata } : { metadata, signatures });
   };
 
+  /**
+   * A notary fixture (direct format) and the same record in the wrapped format.
+   * The wrapped text is built from the fixture text, not with JSON.stringify,
+   * so 2.0 and big integers in the raw fixture stay as they are.
+   */
+  function signedRecords(name: string): string[] {
+    const direct = fixture(name);
+    const at = direct.lastIndexOf('"signatures"');
+    const fields = direct.slice(0, at).trimEnd().replace(/,$/, '');
+    const wrapped = `{"metadata": ${fields}\n}, ${direct.slice(at)}`;
+    const parsed = JSON.parse(wrapped) as { metadata: Record<string, unknown>; signatures: unknown[] };
+    expect(Object.keys(parsed)).toEqual(['metadata', 'signatures']);
+    expect(parsed.metadata['content_hash']).toBe((JSON.parse(direct) as Record<string, unknown>)['content_hash']);
+    return [direct, wrapped];
+  }
+
+  const hashOf = (record: string) => {
+    const parsed = JSON.parse(record) as { content_hash?: string; metadata?: { content_hash: string } };
+    return parsed.metadata?.content_hash ?? parsed.content_hash!;
+  };
+
   it.each([
     ['a file', 'hello'],
     ['a file that is JSON text', '{"a":1}'],
-  ])('downloadDocument() on a base64 upload of %s names download()', async (_label, content) => {
+  ])('downloadDocument() returns a base64 upload of %s with its decoded bytes', async (_label, content) => {
     const body = await stored(content, false);
+    const data = (JSON.parse(body) as { data: string }).data;
     for (const record of [body, wrap(body)]) {
-      const error = await failure('downloadDocument', record);
-      expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-      expect(error.message).toMatch(TO_DOWNLOAD);
-      expect(error.message).not.toMatch(/^Content hash verification failed/);
+      const result = await viaDownloadDocument(record);
+      expect(result.format).toBe('base64');
+      expect(result.document).toBe(data);
+      expect(result.metadata.data).toBe(data);
+      expect(decode(result.file!)).toBe(content);
+      expect(result.metadata.content_hash).toBe(sha256Hex(toBytes(content)));
     }
   });
 
   it.each([
-    ['an object', { a: 1 }],
-    ['an array', '[1,2]'],
-    ['null', 'null'],
-    ['a number', '5'],
-    ['true', 'true'],
-    ['false', 'false'],
-  ])('download() on a raw upload whose data is %s names downloadDocument()', async (_label, content) => {
+    ['an object', { a: 1, ü: [2.5, { b: 'é' }] }, { a: 1, ü: [2.5, { b: 'é' }] }],
+    ['an array', '[1,2]', [1, 2]],
+    ['null', 'null', null],
+    ['a number', '5', 5],
+    ['true', 'true', true],
+    ['false', 'false', false],
+  ])('download() returns a raw upload whose data is %s, with the bytes its hash covers', async (_label, content, value) => {
     const body = await stored(content, true);
     for (const record of [body, wrap(body)]) {
-      const error = await failure('download', record);
-      expect(error).toBeInstanceOf(GatewayConnectionError);
-      expect(error.code).toBe('INVALID_RESPONSE');
-      expect((error as GatewayConnectionError).statusCode).toBe(200);
-      expect(error.message).toMatch(TO_DOCUMENT);
-      expect(error.message).not.toMatch(/^Invalid response from gateway/);
+      const result = await viaDownload(record);
+      expect(result.format).toBe('raw');
+      expect(result.document).toEqual(value);
+      expect(result.metadata.data).toEqual(value);
+      expect(sha256Hex(result.file)).toBe(result.metadata.content_hash);
+      expect(JSON.parse(decode(result.file))).toEqual(value);
     }
   });
 
-  it('download() on a raw upload whose data is a JSON string names downloadDocument()', async () => {
+  it('download() returns a raw upload whose data is a JSON string', async () => {
     const body = await stored('"x"', true);
     expect((JSON.parse(body) as { data: unknown }).data).toBe('x');
     for (const record of [body, wrap(body)]) {
-      const error = await failure('download', record);
-      expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-      expect(error.message).toMatch(TO_DOCUMENT);
+      const result = await viaDownload(record);
+      expect(result.format).toBe('raw');
+      expect(result.document).toBe('x');
+      expect(decode(result.file)).toBe('"x"');
     }
+  });
+
+  it('download() accepts a raw record uploaded by SDK 0.6.x (content_hash over JSON.stringify)', async () => {
+    const data = { b: 1, a: 'é' };
+    const result = await viaDownload(JSON.stringify({ data, content_hash: sha256Hex(JSON.stringify(data)), stamp_id: 's' }));
+    expect(result.format).toBe('raw');
+    expect(result.document).toEqual(data);
+    expect(decode(result.file)).toBe(JSON.stringify(data));
+  });
+
+  it('a gateway-signed raw record verifies through download(), direct and wrapped', async () => {
+    // The fixture holds nested objects, non-ASCII and astral characters, 2.0 and a big integer
+    const canonical = fixture('raw-document.canonical.txt'); // written by Python's json.dumps
+    for (const record of signedRecords('raw-document.json')) {
+      expect(record).toContain('2.0');
+      const result = await viaDownload(record);
+      expect(result.format).toBe('raw');
+      expect(result.verified).toBe(true);
+      expect(result.verification?.expectedSignerSource).toBe('option');
+      expect(decode(result.file)).toBe(canonical);
+      expect(sha256Hex(result.file)).toBe(hashOf(record));
+      expect((result.document as Record<string, unknown>)['zeta']).toBe(1);
+    }
+  });
+
+  it('a gateway-signed base64 record verifies through downloadDocument(), direct and wrapped', async () => {
+    for (const record of signedRecords('base64-document.json')) {
+      const result = await viaDownloadDocument(record);
+      expect(result.format).toBe('base64');
+      expect(result.verified).toBe(true);
+      expect(decode(result.file!)).toBe('hello provenance — ünïcode ✓');
+      expect(sha256Hex(result.file!)).toBe(hashOf(record));
+    }
+  });
+
+  it('a gateway-signed raw record whose data is a JSON string verifies through both methods', async () => {
+    for (const record of signedRecords('raw-string-document.json')) {
+      const viaFile = await viaDownload(record);
+      expect(viaFile.format).toBe('raw');
+      expect(viaFile.verified).toBe(true);
+      expect(viaFile.document).toBe('plain text, not base64: é 日本 😀');
+      expect(sha256Hex(viaFile.file)).toBe(hashOf(record));
+
+      const viaDocument = await viaDownloadDocument(record);
+      expect(viaDocument.format).toBe('raw');
+      expect(viaDocument.verified).toBe(true);
+      expect(viaDocument.document).toBe('plain text, not base64: é 日本 😀');
+      expect(viaDocument.file).toBeUndefined();
+    }
+  });
+
+  it.each([['download'], ['downloadDocument']] as const)(
+    'a tampered gateway-signed raw record (nested non-ASCII value changed) through %s() is CONTENT_HASH_MISMATCH',
+    async (method) => {
+      for (const record of signedRecords('raw-document.json')) {
+        expect(record).toContain('\\u00e9');
+        const error = await failure(method, record.replace('\\u00e9', '\\u00e8'));
+        expect(error.code).toBe('CONTENT_HASH_MISMATCH');
+        expect(error.message).toBe('Content hash verification failed');
+      }
+    }
+  );
+
+  it('tampered raw data with a recomputed content_hash gives verified: false through download()', async () => {
+    const original = fixture('raw-document.json');
+    let text = original.replace('"zeta": 1,', '"zeta": 2,');
+    expect(text).not.toBe(original);
+    const { canonicalizeJsonText } = await import('../../src/canonical-json.js');
+    text = text.replace(hashOf(original), sha256Hex(canonicalizeJsonText(text, ['data'])!));
+    const result = await viaDownload(text);
+    expect(result.verified).toBe(false);
+    expect(result.verification?.results[0]?.dataHashValid).toBe(false);
   });
 
   it('a tampered base64 record through download() keeps the plain CONTENT_HASH_MISMATCH', async () => {
@@ -2539,67 +2651,34 @@ describe('wrong download method for the record format (#190)', () => {
     }
   );
 
-  it('a tampered raw record with non-string data through download() keeps the #179 shape message, no hint', async () => {
+  it('a tampered raw record with non-string data through download() is CONTENT_HASH_MISMATCH, as in downloadDocument()', async () => {
     for (const record of [
       { data: { a: 2 }, content_hash: '0'.repeat(64), stamp_id: 's' },
       { metadata: { data: [1, 2], content_hash: sha256Hex(toBytes('[1,3]')), stamp_id: 's' } },
     ]) {
-      const error = await failure('download', JSON.stringify(record));
-      expect(error).toBeInstanceOf(GatewayConnectionError);
-      expect(error.code).toBe('INVALID_RESPONSE');
-      expect(error.message).toMatch(/^Invalid response from gateway: expected a JSON object with string "data"/);
-      expect(error.message).not.toMatch(TO_DOCUMENT);
+      for (const method of ['download', 'downloadDocument'] as const) {
+        const error = await failure(method, JSON.stringify(record));
+        expect(error.code).toBe('CONTENT_HASH_MISMATCH');
+        expect(error.message).toBe('Content hash verification failed');
+      }
     }
   });
 
-  /**
-   * A notary fixture (direct format) and the same record in the wrapped format.
-   * The wrapped text is built from the fixture text, not with JSON.stringify,
-   * so 2.0 and big integers in the raw fixture stay as they are.
-   */
-  function signedRecords(name: string): string[] {
-    const direct = readFileSync(new URL(`../fixtures/notary/${name}`, import.meta.url), 'utf8');
-    const at = direct.lastIndexOf('"signatures"');
-    const fields = direct.slice(0, at).trimEnd().replace(/,$/, '');
-    const wrapped = `{"metadata": ${fields}\n}, ${direct.slice(at)}`;
-    const parsed = JSON.parse(wrapped) as { metadata: Record<string, unknown>; signatures: unknown[] };
-    expect(Object.keys(parsed)).toEqual(['metadata', 'signatures']);
-    expect(parsed.metadata['content_hash']).toBe((JSON.parse(direct) as Record<string, unknown>)['content_hash']);
-    return [direct, wrapped];
-  }
-
-  it('a notary-signed raw record through download() names downloadDocument(), direct and wrapped', async () => {
-    // The fixture holds 2.0 and a big integer: the raw hash check needs the lossless canonical text
-    for (const record of signedRecords('raw-document.json')) {
-      expect(record).toContain('2.0');
-      const error = await failure('download', record);
-      expect(error.code).toBe('INVALID_RESPONSE');
-      expect(error.message).toMatch(TO_DOCUMENT);
-    }
-  });
-
-  it('a notary-signed base64 record through downloadDocument() names download(), direct and wrapped', async () => {
-    for (const record of signedRecords('base64-document.json')) {
-      const error = await failure('downloadDocument', record);
-      expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-      expect(error.message).toMatch(TO_DOWNLOAD);
-    }
-  });
-
-  it('a record without a string content_hash through download() keeps the #179 shape message', async () => {
+  it('a record without a string content_hash through download() keeps the #179 shape error', async () => {
     const error = await failure('download', JSON.stringify({ data: { a: 1 }, stamp_id: 's' }));
+    expect(error).toBeInstanceOf(GatewayConnectionError);
     expect(error.code).toBe('INVALID_RESPONSE');
     expect(error.message).toMatch(/^Invalid response from gateway: expected a JSON object/);
-    expect(error.message).not.toMatch(TO_DOCUMENT);
   });
 
   describe('without Buffer (the browser atob decoder)', () => {
-    it('download() on a raw string record that atob cannot decode names downloadDocument()', async () => {
+    it('download() returns a raw string record that atob cannot decode', async () => {
       const body = JSON.stringify({ data: 'x', content_hash: sha256Hex(toBytes('"x"')), stamp_id: 's' });
       expect(() => atob('x')).toThrow();
-      const error = await failure('download', body, true);
-      expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-      expect(error.message).toMatch(TO_DOCUMENT);
+      const result = await viaDownload(body, true);
+      expect(result.format).toBe('raw');
+      expect(result.document).toBe('x');
+      expect(decode(result.file)).toBe('"x"');
     });
 
     it('download() on a record that atob cannot decode and that is not raw throws CONTENT_HASH_MISMATCH, as with Buffer', async () => {
@@ -2608,11 +2687,11 @@ describe('wrong download method for the record format (#190)', () => {
       expect(error.message).toBe('Content hash verification failed');
     });
 
-    it('downloadDocument() on a base64 record decoded with atob names download()', async () => {
+    it('downloadDocument() returns a base64 record decoded with atob', async () => {
       const body = JSON.stringify({ data: 'aGVsbG8=', content_hash: sha256Hex(toBytes('hello')), stamp_id: 's' });
-      const error = await failure('downloadDocument', body, true);
-      expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-      expect(error.message).toMatch(TO_DOWNLOAD);
+      const result = await viaDownloadDocument(body, true);
+      expect(result.format).toBe('base64');
+      expect(decode(result.file!)).toBe('hello');
     });
 
     it('downloadDocument() on a string record that atob cannot decode keeps the plain CONTENT_HASH_MISMATCH', async () => {

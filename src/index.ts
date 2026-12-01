@@ -19,6 +19,7 @@ export type {
   DocumentMetadata,
   DocumentUploadResult,
   DocumentDownloadResult,
+  RecordFormat,
   ProvenanceMetadata,
   NotarySignature,
   SignedDocument,

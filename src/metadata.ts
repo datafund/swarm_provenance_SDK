@@ -134,14 +134,26 @@ export function buildDocumentMetadata(
  * Swarm reference it was fetched by.
  */
 export function verifyDocumentHash(metadata: DocumentMetadata, canonicalData?: string): boolean {
-  if (metadata.data === undefined && canonicalData === undefined) return false;
+  return documentHashText(metadata.data, metadata.content_hash, canonicalData) !== undefined;
+}
+
+/**
+ * The JSON text of a raw document's `data` that `contentHash` is the SHA-256
+ * of: its canonical JSON, or JSON.stringify(data) (SDK 0.6.x). Undefined if
+ * neither matches. Used by verifyDocumentHash and by download() for the bytes
+ * it returns for a raw record (#241).
+ */
+export function documentHashText(data: unknown, contentHash: string, canonicalData?: string): string | undefined {
+  if (data === undefined && canonicalData === undefined) return undefined;
   try {
-    const canonical = canonicalData ?? canonicalizeJsonValue(metadata.data);
-    if (sha256Hex(canonical) === metadata.content_hash) return true;
-    return sha256Hex(toBytes(JSON.stringify(metadata.data))) === metadata.content_hash;
+    const canonical = canonicalData ?? canonicalizeJsonValue(data);
+    if (sha256Hex(canonical) === contentHash) return canonical;
+    const legacy = JSON.stringify(data);
+    if (sha256Hex(toBytes(legacy)) === contentHash) return legacy;
   } catch {
-    return false; // data not representable as JSON, or nested too deep
+    // data not representable as JSON, or nested too deep
   }
+  return undefined;
 }
 
 /**

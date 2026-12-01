@@ -359,3 +359,28 @@ describe('final review (#135)', () => {
     }
   });
 });
+
+describe('the format each method already read is unchanged (#241)', () => {
+  it('download() on a base64 record returns the same file and metadata, with format "base64"', async () => {
+    const text = read('base64-document.json');
+    const stored = JSON.parse(text) as { data: string; content_hash: string; stamp_id: string };
+    serve(text);
+    const result = await new ProvenanceClient().download(REF);
+    expect(result.format).toBe('base64');
+    expect(result.document).toBeUndefined();
+    expect(new TextDecoder().decode(result.file)).toBe('hello provenance — ünïcode ✓');
+    expect(result.metadata).toEqual({ data: stored.data, content_hash: stored.content_hash, stamp_id: stored.stamp_id });
+    expect(result.verified).toBe(true);
+  });
+
+  it('downloadDocument() on a raw record returns the same document and metadata, with format "raw" and no file', async () => {
+    const text = read('raw-document.json');
+    serve(text);
+    const result = await new ProvenanceClient().downloadDocument(REF);
+    expect(result.format).toBe('raw');
+    expect(result.file).toBeUndefined();
+    expect(result.document).toBe(result.metadata.data);
+    expect(result.metadata.content_hash).toBe((JSON.parse(text) as { content_hash: string }).content_hash);
+    expect(result.verified).toBe(true);
+  });
+});

@@ -11,6 +11,7 @@ import type {
   DocumentUploadResult,
   DocumentDownloadResult,
   DocumentMetadata,
+  RecordFormat,
   NotaryInfo,
   PoolStatus,
   AcquiredStamp,
@@ -42,7 +43,7 @@ import {
   withCause,
   type PaymentAttempt,
 } from './errors.js';
-import { buildMetadata, buildDocumentMetadata, extractContent, verifyDocumentHash } from './metadata.js';
+import { buildMetadata, buildDocumentMetadata, documentHashText, verifyDocumentHash } from './metadata.js';
 import { verifyAllSignatures } from './notary.js';
 import { canonicalizeJsonText, notJsonError, NOT_REPRESENTABLE } from './canonical-json.js';
 import { toBytes, isAddress, ownerProofMessage, referencePathSegment, retryAfterSeconds, sha256Hex, base64ToBytes } from './utils.js';
@@ -473,9 +474,11 @@ export class ProvenanceClient {
   }
 
   /**
-   * Download a raw JSON document from Swarm.
-   * Use this for documents uploaded with `raw: true` where the `data` field
-   * contains structured JSON instead of base64-encoded content.
+   * Download a JSON document from Swarm and verify it.
+   * Made for documents uploaded with `raw: true`, where the `data` field holds
+   * structured JSON instead of base64-encoded content. It also accepts a base64
+   * record (#241): `format` says which one it found, and for a base64 record
+   * `document` is the base64 string as stored and `file` the decoded bytes.
    *
    * As in download(), the content-hash check is self-consistency only: it does
    * not bind the document to `reference`.
@@ -491,69 +494,41 @@ export class ProvenanceClient {
 
     const text = await this.readText(response);
     const raw = this.parseJson<unknown>(text, response);
-    const record = isRecord(raw) ? (isRecord(raw['metadata']) ? raw['metadata'] : raw) : undefined;
+    const record = recordOf(raw);
     // A record without a data field or a content_hash is malformed, not tampered with (#179).
     // data may be any JSON value: raw uploads accept arrays, null, numbers and strings.
-    if (!isRecord(raw) || !record || !('data' in record) || typeof record['content_hash'] !== 'string') {
-      throw this.shapeError('a JSON object with a "data" field and a string "content_hash" (directly or under "metadata")', response);
+    if (!record) {
+      throw this.shapeError(RECORD_SHAPE, response);
     }
     const wrapped = record !== raw;
     const canonicalData = canonicalDataOf(text, wrapped);
+    const metadata = documentMetadataOf(record);
+    const signatures = signaturesOf(raw as Record<string, unknown>);
 
-    let documentData: Record<string, unknown>;
-    let contentHash: string;
-    let stampId: string;
-    let provenanceStandard: string | undefined;
-    let signatures: NotarySignature[] | undefined;
-
-    if (wrapped) {
-      // Wrapped format: {metadata: {...}, signatures: [...]}
-      const meta = raw['metadata'] as Record<string, unknown>;
-      documentData = meta['data'] as Record<string, unknown>;
-      contentHash = meta['content_hash'] as string;
-      stampId = meta['stamp_id'] as string;
-      provenanceStandard = meta['provenance_standard'] as string | undefined;
-      // As in the direct format, a signatures value that is not an array is ignored
-      if (Array.isArray(raw['signatures'])) {
-        signatures = raw['signatures'] as NotarySignature[];
-      }
-    } else {
-      // Direct format: {data: {...}, content_hash: "...", stamp_id: "...", ...}
-      documentData = raw['data'] as Record<string, unknown>;
-      contentHash = raw['content_hash'] as string;
-      stampId = raw['stamp_id'] as string;
-      provenanceStandard = raw['provenance_standard'] as string | undefined;
-      if (raw['signatures'] && Array.isArray(raw['signatures'])) {
-        signatures = raw['signatures'] as NotarySignature[];
-      }
-    }
-
-    const metadata: DocumentMetadata = {
-      data: documentData,
-      content_hash: contentHash,
-      stamp_id: stampId,
-    };
-    if (provenanceStandard !== undefined) {
-      metadata.provenance_standard = provenanceStandard;
-    }
-
-    // Verify content hash. A base64 record fails here; name download() only
-    // when its hash proves that format, so a tampered record stays plain (#190)
+    // The format comes from the record (#241). String data can be a raw
+    // document that is a JSON string, checked first as before #241, or base64
+    let format: RecordFormat = 'raw';
+    let file: Uint8Array | undefined;
     if (!verifyDocumentHash(metadata, canonicalData)) {
-      const base64 = typeof documentData === 'string' && matchesAsBase64(documentData, contentHash);
-      throw this.hashMismatch(response, base64 ? BASE64_IN_DOWNLOAD_DOCUMENT : undefined);
+      file = typeof metadata.data === 'string' ? base64Content(metadata.data, metadata.content_hash) : undefined;
+      if (file === undefined) throw this.hashMismatch(response);
+      format = 'base64';
     }
 
     const result: DocumentDownloadResult = {
-      document: documentData,
+      document: metadata.data,
       metadata,
+      format,
     };
+    if (file !== undefined) {
+      result.file = file;
+    }
     if (signatures !== undefined) {
       result.signatures = signatures;
     }
 
     // Verify signatures if present and requested. The notary hashes the data
-    // object itself (#114: this used to pass JSON.stringify(data), a string).
+    // value itself, for both formats (#114: this used to pass JSON.stringify(data), a string).
     if (signatures && signatures.length > 0 && options.verify !== false) {
       Object.assign(result, await this.verifySignatures(signatures, metadata, canonicalData, options));
     }
@@ -839,6 +814,11 @@ export class ProvenanceClient {
   /**
    * Download and optionally verify provenance data from Swarm.
    *
+   * Made for base64 records (the `upload()` default). It also accepts a raw
+   * record (`raw: true`, #241): `format` says which one it found, and for a raw
+   * record `document` is the JSON value and `file` the UTF-8 bytes of the JSON
+   * text that `content_hash` covers.
+   *
    * The content-hash check is self-consistency only: `content_hash` and `data`
    * come from the same response, so it detects corruption but does not prove
    * the gateway returned the document stored at `reference`. Notary signatures
@@ -853,48 +833,36 @@ export class ProvenanceClient {
       throw await this.handleError(response);
     }
 
-    let metadata: ProvenanceMetadata;
-    let signatures: NotarySignature[] | undefined;
-
     // Parse response - gateway may return:
     // 1. Wrapped format: {metadata: {...}, signatures: [...]}
     // 2. Direct format: {data: "...", content_hash: "...", stamp_id: "...", signatures?: [...]}
     const text = await this.readText(response);
     const parsed = this.parseJson<unknown>(text, response);
-    const record = isRecord(parsed) ? (isRecord(parsed['metadata']) ? parsed['metadata'] : parsed) : undefined;
-    // Non-string data is never a base64 record. Name downloadDocument() only when
-    // the hash proves a raw upload, as downloadDocument() checks it (#190)
-    if (
-      record &&
-      'data' in record &&
-      typeof record['data'] !== 'string' &&
-      typeof record['content_hash'] === 'string' &&
-      verifyDocumentHash(record as unknown as DocumentMetadata, canonicalDataOf(text, record !== parsed))
-    ) {
-      throw this.withPayment(new GatewayConnectionError(RAW_IN_DOWNLOAD, response.status, 'INVALID_RESPONSE'), response);
+    const record = recordOf(parsed);
+    // A record without a data field or a content_hash is malformed, not tampered with (#179)
+    if (!record) {
+      throw this.shapeError(RECORD_SHAPE, response);
     }
-    // data is base64-decoded and content_hash compared: both must be strings (#179)
-    if (!record || typeof record['data'] !== 'string' || typeof record['content_hash'] !== 'string') {
-      throw this.shapeError('a JSON object with string "data" and "content_hash" (directly or under "metadata")', response);
-    }
-    const data = parsed as
-      | { metadata: ProvenanceMetadata; signatures?: NotarySignature[] }
-      | (ProvenanceMetadata & { signatures?: NotarySignature[] });
     const wrapped = record !== parsed;
+    const signatures = signaturesOf(parsed as Record<string, unknown>);
+    const contentHash = record['content_hash'] as string;
 
-    if ('metadata' in data && wrapped) {
+    // The format comes from the record (#241): string data whose decoded bytes
+    // match content_hash is base64. Anything else is a raw record, which
+    // includes a raw document that is a JSON string. atob (browsers) throws on
+    // invalid base64; Buffer does not: either way it is no base64 match.
+    const file = typeof record['data'] === 'string' ? base64Content(record['data'], contentHash) : undefined;
+    if (file === undefined) {
+      return this.downloadedRaw(record, text, wrapped, signatures, response, options);
+    }
+
+    let metadata: ProvenanceMetadata;
+    if (wrapped) {
       // Wrapped format
-      metadata = data.metadata;
-      // As in the direct format, a signatures value that is not an array is ignored
-      if (Array.isArray(data.signatures)) {
-        signatures = data.signatures;
-      }
+      metadata = record as unknown as ProvenanceMetadata;
     } else {
       // Direct format - signatures at same level as metadata fields
-      const directData = data as ProvenanceMetadata & { signatures?: NotarySignature[] };
-      if (directData.signatures && Array.isArray(directData.signatures)) {
-        signatures = directData.signatures;
-      }
+      const directData = record as unknown as ProvenanceMetadata;
       metadata = {
         data: directData.data,
         content_hash: directData.content_hash,
@@ -908,25 +876,10 @@ export class ProvenanceClient {
       }
     }
 
-    // Extract file content. atob (browsers) throws on invalid base64; Buffer does not
-    let file: Uint8Array | undefined;
-    try {
-      file = extractContent(metadata);
-    } catch {
-      // No bytes: the hash cannot match, as with a Buffer decode of invalid base64
-    }
-
-    // Verify content hash. A raw upload whose document is a JSON string fails
-    // here; name downloadDocument() only when its hash proves that format (#190)
-    if (file === undefined || sha256Hex(file) !== metadata.content_hash) {
-      const asDocument = { ...metadata } as unknown as DocumentMetadata;
-      if (verifyDocumentHash(asDocument)) throw this.hashMismatch(response, RAW_STRING_IN_DOWNLOAD);
-      throw this.hashMismatch(response);
-    }
-
     const result: DownloadResult = {
       file,
       metadata,
+      format: 'base64',
     };
     if (signatures !== undefined) {
       result.signatures = signatures;
@@ -935,10 +888,44 @@ export class ProvenanceClient {
     // Verify signatures if present and requested. Base64 `data` is a string,
     // whose canonical form needs no lossless parse of the (possibly large) body.
     if (signatures && signatures.length > 0 && options.verify !== false) {
-      const canonicalData = typeof metadata.data === 'string' ? undefined : canonicalDataOf(text, wrapped);
-      Object.assign(result, await this.verifySignatures(signatures, metadata, canonicalData, options));
+      Object.assign(result, await this.verifySignatures(signatures, metadata, undefined, options));
     }
 
+    return result;
+  }
+
+  /**
+   * download() for a raw record (#241): check content_hash as downloadDocument()
+   * does, and return the bytes of the JSON text it covers as `file`.
+   */
+  private async downloadedRaw(
+    record: Record<string, unknown>,
+    text: string,
+    wrapped: boolean,
+    signatures: NotarySignature[] | undefined,
+    response: Response,
+    options: DownloadOptions
+  ): Promise<DownloadResult> {
+    const canonicalData = canonicalDataOf(text, wrapped);
+    const metadata = documentMetadataOf(record);
+    if (record['encryption'] !== undefined) {
+      metadata.encryption = record['encryption'] as string;
+    }
+    const hashed = documentHashText(metadata.data, metadata.content_hash, canonicalData);
+    if (hashed === undefined) throw this.hashMismatch(response);
+
+    const result: DownloadResult = {
+      file: toBytes(hashed),
+      metadata,
+      format: 'raw',
+      document: metadata.data,
+    };
+    if (signatures !== undefined) {
+      result.signatures = signatures;
+    }
+    if (signatures && signatures.length > 0 && options.verify !== false) {
+      Object.assign(result, await this.verifySignatures(signatures, metadata, canonicalData, options));
+    }
     return result;
   }
 
@@ -1234,13 +1221,9 @@ export class ProvenanceClient {
     return this.withPayment(failure, response);
   }
 
-  /**
-   * CONTENT_HASH_MISMATCH for a downloaded record, flagged if the request was
-   * paid. `message` names the right method when the hash proves the record is
-   * in the other method's format (#190).
-   */
-  private hashMismatch(response: Response, message = 'Content hash verification failed'): ProvenanceError {
-    return this.withPayment(new ProvenanceError(message, 'CONTENT_HASH_MISMATCH'), response);
+  /** CONTENT_HASH_MISMATCH for a downloaded record, flagged if the request was paid */
+  private hashMismatch(response: Response): ProvenanceError {
+    return this.withPayment(new ProvenanceError('Content hash verification failed', 'CONTENT_HASH_MISMATCH'), response);
   }
 
   /** Set error.payment and say so in the message if the request was paid */
@@ -1577,25 +1560,48 @@ function canonicalDataOf(text: string, wrapped: boolean): string | undefined {
   }
 }
 
-/** download() on a record whose non-string data matches its hash as a JSON value (#190) */
-const RAW_IN_DOWNLOAD =
-  'Record format does not match download(): "data" is not a string and content_hash is its hash ' +
-  'as a JSON value, so this is a raw upload: use downloadDocument() for raw uploads';
-/** download() on a record whose hash is that of its string data as a JSON value (#190) */
-const RAW_STRING_IN_DOWNLOAD =
-  'Record format does not match download(): content_hash is the hash of "data" as a JSON value, ' +
-  'so this is a raw upload: use downloadDocument() for raw uploads';
-/** downloadDocument() on a record whose hash is that of its base64-decoded data (#190) */
-const BASE64_IN_DOWNLOAD_DOCUMENT =
-  'Record format does not match downloadDocument(): content_hash is the hash of the base64-decoded ' +
-  '"data", so this is a base64 upload: use download() for base64 uploads';
+/** The record shape both download methods need, for the INVALID_RESPONSE message (#179) */
+const RECORD_SHAPE = 'a JSON object with a "data" field and a string "content_hash" (directly or under "metadata")';
 
-/** content_hash is SHA-256 of the base64-decoded data, as download() checks. Invalid base64 is no match */
-function matchesAsBase64(data: string, contentHash: string): boolean {
+/**
+ * The record in a download response: the object under `metadata` (wrapped
+ * format) or the body itself (direct format). Undefined unless it has a `data`
+ * field and a string `content_hash` (#179).
+ */
+function recordOf(body: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(body)) return undefined;
+  const record = isRecord(body['metadata']) ? body['metadata'] : body;
+  return 'data' in record && typeof record['content_hash'] === 'string' ? record : undefined;
+}
+
+/** The body's signatures; a value that is not an array is ignored, in both formats */
+function signaturesOf(body: Record<string, unknown>): NotarySignature[] | undefined {
+  return Array.isArray(body['signatures']) ? (body['signatures'] as NotarySignature[]) : undefined;
+}
+
+/** DocumentMetadata of a record, as downloadDocument() returns it */
+function documentMetadataOf(record: Record<string, unknown>): DocumentMetadata {
+  const metadata: DocumentMetadata = {
+    data: record['data'] as Record<string, unknown>,
+    content_hash: record['content_hash'] as string,
+    stamp_id: record['stamp_id'] as string,
+  };
+  if (record['provenance_standard'] !== undefined) {
+    metadata.provenance_standard = record['provenance_standard'] as string;
+  }
+  return metadata;
+}
+
+/**
+ * The base64-decoded bytes of `data` if content_hash is their SHA-256 (a base64
+ * record). Undefined otherwise, including for invalid base64 (#190, #241).
+ */
+function base64Content(data: string, contentHash: string): Uint8Array | undefined {
   try {
-    return sha256Hex(base64ToBytes(data)) === contentHash;
+    const bytes = base64ToBytes(data);
+    return sha256Hex(bytes) === contentHash ? bytes : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
