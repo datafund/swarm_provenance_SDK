@@ -61,3 +61,15 @@ sign("raw-document", {
     "stamp_id": "b" * 64,
 })
 (out_dir / "raw-document.canonical.txt").write_text(canonical)
+
+# 3. Raw JSON document whose value is a JSON string (upload('"..."', raw: true)).
+#    Its data is a string, like a base64 record's, so only the content hash
+#    tells the two formats apart (#241).
+raw_string = "plain text, not base64: é 日本 😀"
+sign("raw-string-document", {
+    "data": raw_string,
+    "content_hash": hashlib.sha256(
+        json.dumps(raw_string, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest(),
+    "stamp_id": "c" * 64,
+})

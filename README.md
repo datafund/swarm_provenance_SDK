@@ -554,8 +554,10 @@ const result = await client.download(reference, {
 
 // Returns:
 // {
-//   file: Uint8Array,            // Decoded content
-//   metadata: ProvenanceMetadata,
+//   file: Uint8Array,            // Decoded content (raw record: the JSON text content_hash covers)
+//   metadata: ProvenanceMetadata | DocumentMetadata,
+//   format: 'base64' | 'raw',    // the record format, detected from the record
+//   document?: unknown,          // raw record only: the JSON value of data
 //   verified?: boolean,          // see "What verified means" below
 //   verification?: SignatureVerification,  // expected signer, its source, per-signature results
 //   signatures?: NotarySignature[],
@@ -565,6 +567,34 @@ const result = await client.download(reference, {
 `reference` must be 64 hex characters, or 128 for an encrypted reference, with an optional
 `0x` prefix (removed before the request). Any other value throws `ProvenanceError`
 (`INVALID_INPUT`) before a request is sent. `downloadDocument()` applies the same check.
+
+#### Both record formats
+
+`download()` and `downloadDocument()` each accept both formats the gateway stores, so you do
+not need to know how a record was uploaded to verify it (#241). The format comes from the
+record itself, and `format` in the result says which one was found:
+
+| Format | `data` | `content_hash` | Uploaded by |
+|--------|--------|----------------|-------------|
+| `'base64'` | a base64 string | SHA-256 of the decoded bytes | `upload()` (default), the CLI |
+| `'raw'` | any JSON value | SHA-256 of the canonical JSON of `data` | `upload(content, { raw: true })` |
+
+A raw document can itself be a JSON string. String `data` is therefore base64 when
+`content_hash` is the hash of its decoded bytes, and raw when it is the hash of the string as a
+JSON value. Both cannot match.
+
+What each method returns for the format it was not made for:
+
+- `download()` on a raw record: `file` is the UTF-8 bytes of the JSON text that `content_hash`
+  covers, so `sha256(file) === metadata.content_hash` holds for both formats. `document` is the
+  JSON value, and `metadata` is a `DocumentMetadata`.
+- `downloadDocument()` on a base64 record: `document` is the base64 string as stored, and
+  `file` is the decoded bytes. `metadata.encryption` is kept, as in `download()`, so you can
+  tell when `file` is ciphertext.
+
+Notary signatures are checked the same way for both formats. Only the SDK accepts raw records
+written by SDK 0.6.x or earlier, whose `content_hash` covers `JSON.stringify(data)`. The CLI
+does not verify those records.
 
 #### What `verified` means
 
@@ -1196,16 +1226,18 @@ issue numbers and lists the open release-gate items.
   for a success body that cannot be read, is not a JSON object, or lacks the fields the method
   needs. Before, a raw `TypeError` escaped, `notaryInfo()` returned empty values, or
   `acquireStamp()` and `upload()` returned results without a stamp id or reference.
-  `downloadDocument()` reports a record with no `data` field or no `content_hash`
-  as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH` (#179). A record in the other method's
-  format names the right method: `download()` on a raw upload says to use `downloadDocument()`,
-  and `downloadDocument()` on a base64 upload says to use `download()`. The hint is given only
-  when the record's hash proves its format, and the codes stay `INVALID_RESPONSE` or
-  `CONTENT_HASH_MISMATCH`. A record whose hash matches neither format gets no hint: the
-  #179 message for non-string `data` in `download()`, else "Content hash verification failed".
+  `download()` and `downloadDocument()` report a record with no `data` field or no string
+  `content_hash` as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH` (#179).
   In browsers, `download()` reports `data` that is not valid base64 as `CONTENT_HASH_MISMATCH`,
   as in Node.js, not as a raw `InvalidCharacterError`. A `CONTENT_HASH_MISMATCH` after a paid
   read also carries `error.payment` (#190).
+- `download()` and `downloadDocument()` each accept both record formats (#241). In 0.6.1,
+  `download()` rejected a raw record and `downloadDocument()` a base64 record. The results have
+  a new `format` field. `DownloadResult.metadata` is typed
+  `ProvenanceMetadata | DocumentMetadata`, so TypeScript code that reads `metadata.data` as a
+  string after `download()` must check `format` first. A record with non-string `data` whose
+  hash matches neither format is `CONTENT_HASH_MISMATCH` in `download()`, as in
+  `downloadDocument()`. See [Both record formats](#both-record-formats).
 - Success bodies of `pricing()`, `acquireStamp()`, `upload()` and `poolStatus()` are checked
   more strictly (#199). `pricing()` without a boolean `x402_enabled` throws `INVALID_RESPONSE`;
   before, it returned `x402Enabled: false`. `acquireStamp()` needs a `batch_id` of 64 hex

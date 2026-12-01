@@ -95,8 +95,8 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   raw `SyntaxError` escaped. `download()`, `downloadDocument()`, `notaryInfo()` and
   `poolStatus()` also throw it for a success body that cannot be read, is not a JSON object, or
   lacks the fields the method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned
-  empty values. `downloadDocument()` reports a record with no `data` field or no `content_hash`
-  as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH`. `pricing()`, `acquireStamp()` and
+  empty values. `download()` and `downloadDocument()` report a record with no `data` field or no
+  string `content_hash` as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH`. `pricing()`, `acquireStamp()` and
   `upload()` now check the fields they read too. `pricing()` needs a boolean `x402_enabled`, and
   optional fields of the right type when present. `acquireStamp()` needs a `batch_id` of 64 hex
   characters, a number `depth` and a string `size_name`. `upload()` needs a `reference` of 64 or
@@ -124,6 +124,14 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   custom preset's chain must be added to the wallet by hand. (#115, PR #139)
 - `parseMetadata()` throws `ProvenanceError` with code `INVALID_INPUT` instead of `SyntaxError`
   or a plain `Error`. See Errors and retries. (#202)
+- `DownloadResult.metadata` is typed `ProvenanceMetadata | DocumentMetadata`, because
+  `download()` now also returns raw records. TypeScript code that reads `result.metadata.data`
+  as a string must first check the new `format` field. `DownloadResult` and
+  `DocumentDownloadResult` gain a required `format` field, so hand-built objects of these types
+  no longer typecheck without it. See Verification. (#241)
+- `download()` reports a record with non-string `data` and a `content_hash` that matches
+  neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. Before, it was
+  `INVALID_RESPONSE`. (#241)
 - `fromPrivateKey()` throws `ChainConfigurationError` instead of viem's plain `Error` for an
   invalid private key or an empty `rpcUrl`. See Chain. (#202)
 
@@ -215,6 +223,26 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 - New runtime dependency: `@noble/curves` `^1.9.1`, used for signature recovery.
   (#113, PR #135)
 - `downloadDocument()` accepts genuine notary signatures that 0.6.1 rejected. (#114)
+- `download()` and `downloadDocument()` each accept both record formats: base64 (`data` is a
+  base64 string, the `upload()` default and the CLI's format) and raw (`data` is a JSON value,
+  `upload(content, { raw: true })`). The format is detected from the record and returned in
+  `format: 'base64' | 'raw'` (type `RecordFormat`). String `data` is base64 when `content_hash`
+  is the hash of its decoded bytes, else raw when it is the hash of the string as a JSON value.
+  Both methods check the content hash and the notary signature for both formats.
+  - `download()` on a raw record returns `file` as the UTF-8 bytes of the JSON text that
+    `content_hash` covers, `document` as the JSON value, and `metadata` as a `DocumentMetadata`.
+  - `downloadDocument()` on a base64 record returns `document` as the base64 string as stored,
+    and `file` as the decoded bytes.
+  - The raw hash is computed from the response text, so floats and large integers keep the form
+    the gateway hashed. If the response text cannot be parsed that way, the parsed value is used
+    instead. Then a float such as `2.0` or an integer beyond 2^53 can lose its form: the content
+    hash check can fail, and signatures are reported as not valid. `downloadDocument()` already
+    behaved this way.
+  - Raw records written by SDK 0.6.x or earlier (`content_hash` over `JSON.stringify(data)`)
+    are still accepted by both methods. The CLI does not accept them.
+
+  This replaces the 0.7.0 error hints that named the other method for a record in its format
+  (#190). (#241)
 - The README and docs state only the guarantees the code gives. The content-hash check is a
   self-consistency check only. (#122, #123)
 
@@ -381,15 +409,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   The lowercase id is also in the stored metadata's `stamp_id`, in `result.metadata.stamp_id`
   and in `error.payment.stampId`. A retry with the same `idempotencyKey` matches with either
   spelling. Verification is not affected: `content_hash` covers `data` only. (#168)
-- A record in the other download method's format names the right method in the error message:
-  `download()` on a raw upload says to use `downloadDocument()`, and `downloadDocument()` on a
-  base64 upload says to use `download()`. The hint is given only when the record's hash proves
-  its format. The codes stay `INVALID_RESPONSE` or `CONTENT_HASH_MISMATCH`. A record whose hash
-  matches neither format gets no hint: the #179 message for non-string `data` in `download()`,
-  else "Content hash verification failed". In browsers, `download()` reports `data` that is not
-  valid base64 as `CONTENT_HASH_MISMATCH`, as in Node.js; before, a raw `InvalidCharacterError`
-  escaped. A `CONTENT_HASH_MISMATCH` after a paid read now carries `error.payment`, as
-  `INVALID_RESPONSE` does. (#190)
+- In browsers, `download()` reports `data` that is not valid base64 as `CONTENT_HASH_MISMATCH`,
+  as in Node.js; before, a raw `InvalidCharacterError` escaped. A `CONTENT_HASH_MISMATCH` after
+  a paid read now carries `error.payment`, as `INVALID_RESPONSE` does. (#190)
 
 ### New
 

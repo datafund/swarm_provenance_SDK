@@ -387,13 +387,31 @@ export interface DocumentUploadResult {
 }
 
 /**
+ * The two record formats the gateway stores (#241).
+ * - `'base64'`: `data` is a base64 string, `content_hash` is SHA-256 of the
+ *   decoded bytes (`upload()` default).
+ * - `'raw'`: `data` is a JSON value, `content_hash` is SHA-256 of its canonical
+ *   JSON (`upload(content, { raw: true })`). A raw document may be a JSON
+ *   string: string `data` is raw only when its hash is not that of the
+ *   base64-decoded bytes but that of the string as a JSON value.
+ */
+export type RecordFormat = 'base64' | 'raw';
+
+/**
  * Result of downloading a raw JSON document
  */
 export interface DocumentDownloadResult {
-  /** The structured JSON document data */
+  /**
+   * The record's `data` value: the structured JSON document for a raw record,
+   * the base64 string as stored for a base64 record (#241)
+   */
   document: Record<string, unknown>;
   /** The document metadata from the gateway */
   metadata: DocumentMetadata;
+  /** The format of the record, detected from the record itself (#241) */
+  format: RecordFormat;
+  /** Base64 records only: the decoded original file content (#241) */
+  file?: Uint8Array;
   /**
    * True only if at least one signature cryptographically verifies against the
    * expected notary over this exact data; other signatures (e.g. an uploader's
@@ -412,10 +430,21 @@ export interface DocumentDownloadResult {
  * Result of a download operation
  */
 export interface DownloadResult {
-  /** Decoded original file content */
+  /**
+   * Decoded original file content. For a raw record, the UTF-8 bytes of the
+   * JSON text that `content_hash` covers, so SHA-256 of `file` is
+   * `metadata.content_hash` for both formats (#241)
+   */
   file: Uint8Array;
-  /** The provenance metadata from the document */
-  metadata: ProvenanceMetadata;
+  /**
+   * The provenance metadata from the document: ProvenanceMetadata for a
+   * base64 record, DocumentMetadata for a raw record (check `format`)
+   */
+  metadata: ProvenanceMetadata | DocumentMetadata;
+  /** The format of the record, detected from the record itself (#241) */
+  format: RecordFormat;
+  /** Raw records only: the record's `data` value, the JSON document (#241) */
+  document?: unknown;
   /**
    * True only if at least one signature cryptographically verifies against the
    * expected notary over this exact data; other signatures (e.g. an uploader's

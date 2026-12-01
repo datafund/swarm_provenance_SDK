@@ -790,7 +790,7 @@ describe('paid requests with a success body that is not the expected shape (#199
   });
 });
 
-describe('paid reads of a record the method cannot verify (#190)', () => {
+describe('paid reads of a record that fails verification (#190)', () => {
   const HELLO = { data: 'aGVsbG8=', content_hash: sha256Hex(toBytes('hello')), stamp_id: STAMP };
   const RAW = { data: { a: 1 }, content_hash: sha256Hex(toBytes('{"a":1}')), stamp_id: STAMP };
 
@@ -846,30 +846,59 @@ describe('paid reads of a record the method cannot verify (#190)', () => {
     expect(error.message).toMatch(/^Content hash verification failed \(a payment/);
   });
 
-  it('a paid 200 base64 record to downloadDocument() names download() and keeps the payment flag', async () => {
-    const error = await paidFailure('downloadDocument', HELLO);
-    expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-    expect(error.message).toMatch(/use download\(\) for base64 uploads/);
-  });
-
-  it('a paid 200 raw record whose data is a JSON string to download() names downloadDocument() and keeps the payment flag', async () => {
-    const error = await paidFailure('download', { data: 'x', content_hash: sha256Hex(toBytes('"x"')), stamp_id: STAMP });
-    expect(error.code).toBe('CONTENT_HASH_MISMATCH');
-    expect(error.message).toMatch(/use downloadDocument\(\) for raw uploads/);
-  });
-
   it('a paid 200 string record that atob cannot decode to download() is CONTENT_HASH_MISMATCH with the payment flag', async () => {
     const error = await paidFailure('download', { data: 'x', content_hash: '0'.repeat(64), stamp_id: STAMP }, true);
     expect(error.code).toBe('CONTENT_HASH_MISMATCH');
     expect(error.message).toMatch(/^Content hash verification failed \(a payment/);
   });
 
-  it('a paid 200 raw record to download() names downloadDocument() and keeps the payment flag', async () => {
-    const error = await paidFailure('download', RAW);
-    expect(error).toBeInstanceOf(GatewayConnectionError);
-    expect(error.code).toBe('INVALID_RESPONSE');
-    expect(error.statusCode).toBe(200);
-    expect(error.message).toMatch(/use downloadDocument\(\) for raw uploads/);
+  it('a paid 200 raw record with a wrong hash to download() is CONTENT_HASH_MISMATCH with the payment flag', async () => {
+    const error = await paidFailure('download', { ...RAW, content_hash: '0'.repeat(64) });
+    expect(error.code).toBe('CONTENT_HASH_MISMATCH');
+    expect(error.message).toMatch(/^Content hash verification failed \(a payment/);
+  });
+});
+
+describe('paid reads of the other record format (#241)', () => {
+  const HELLO = { data: 'aGVsbG8=', content_hash: sha256Hex(toBytes('hello')), stamp_id: STAMP };
+  const RAW = { data: { a: 1 }, content_hash: sha256Hex(toBytes('{"a":1}')), stamp_id: STAMP };
+  const RAW_STRING = { data: 'x', content_hash: sha256Hex(toBytes('"x"')), stamp_id: STAMP };
+
+  /** Answer the paid retry of the download with `body`; return the result */
+  async function paidRead(method: 'download' | 'downloadDocument', body: unknown) {
+    vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers);
+      if (headers.has('X-PAYMENT')) {
+        seen.push({ method: 'GET', path: '/api/v1/data/', paid: true });
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      }
+      return gateway(input, init);
+    });
+    try {
+      const result = await client({ payForReads: true })[method]('c'.repeat(64));
+      expect(payments()).toBe(1);
+      return result;
+    } finally {
+      vi.stubGlobal('fetch', gateway);
+    }
+  }
+
+  it('a paid 200 base64 record to downloadDocument() returns it with its decoded bytes', async () => {
+    const result = await paidRead('downloadDocument', HELLO);
+    expect(result.format).toBe('base64');
+    expect(new TextDecoder().decode((result as { file: Uint8Array }).file)).toBe('hello');
+  });
+
+  it('a paid 200 raw record to download() returns it', async () => {
+    const result = await paidRead('download', RAW);
+    expect(result.format).toBe('raw');
+    expect(new TextDecoder().decode((result as { file: Uint8Array }).file)).toBe('{"a":1}');
+  });
+
+  it('a paid 200 raw record whose data is a JSON string to download() returns it', async () => {
+    const result = await paidRead('download', RAW_STRING);
+    expect(result.format).toBe('raw');
+    expect(new TextDecoder().decode((result as { file: Uint8Array }).file)).toBe('"x"');
   });
 });
 

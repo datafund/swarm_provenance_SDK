@@ -355,8 +355,10 @@ Download and optionally verify provenance data from Swarm.
 
 ```typescript
 interface DownloadResult {
-  file: Uint8Array;            // Decoded original content
-  metadata: ProvenanceMetadata;
+  file: Uint8Array;            // Decoded original content; raw record: the JSON text content_hash covers
+  metadata: ProvenanceMetadata | DocumentMetadata;  // DocumentMetadata for a raw record
+  format: 'base64' | 'raw';    // the record format, detected from the record (#241)
+  document?: unknown;          // raw record only: the JSON value of data
   verified?: boolean;          // true if at least one signature verifies (below)
   verification?: SignatureVerification;
   signatures?: NotarySignature[];
@@ -399,19 +401,35 @@ check `verified === true`, never `verified !== false`.
 | `PaymentError` | `PAYMENT_FAILED`, `PAYMENT_UNCONFIRMED` | x402 mode with `payForReads`: the payment could not be created, or was sent and the response could not be processed |
 | `PaymentOutcomeError` | an idempotency stop code | x402 mode with `payForReads`: the gateway answered the paid read with one of the three stop codes |
 | `GatewayConnectionError` | `INVALID_RESPONSE` | The success body cannot be read or is not JSON (#173, #179) |
-| `GatewayConnectionError` | `INVALID_RESPONSE` | The body is not an object with string `data` and `content_hash`, directly or under `metadata` (#179) |
-| `ProvenanceError` | `CONTENT_HASH_MISMATCH` | `content_hash` is not the SHA-256 of the base64-decoded `data`. `data` that is not valid base64 is also this error |
+| `GatewayConnectionError` | `INVALID_RESPONSE` | The body is not an object with a `data` field and a string `content_hash`, directly or under `metadata` (#179) |
+| `ProvenanceError` | `CONTENT_HASH_MISMATCH` | `content_hash` matches neither format: it is not the SHA-256 of the base64-decoded `data` (string `data` only; invalid base64 never matches), nor of the canonical JSON of `data` or of `JSON.stringify(data)` (SDK 0.6.x) |
 
-When the record's hash proves that it is a raw upload (`raw: true`), the error message says
-to use `downloadDocument()` (#190). The code depends on `data`: `INVALID_RESPONSE` when
-`data` is not a string, and `CONTENT_HASH_MISMATCH` when it is a string. A record whose hash
-proves neither format gets no hint. After a paid read (`payForReads`), an `INVALID_RESPONSE`
-or `CONTENT_HASH_MISMATCH` error carries `error.payment`, and its message says that a
-payment was sent (#190).
+After a paid read (`payForReads`), an `INVALID_RESPONSE` or `CONTENT_HASH_MISMATCH` error
+carries `error.payment`, and its message says that a payment was sent (#190).
+
+**Record formats (#241):** `download()` and `downloadDocument()` each accept both formats
+the gateway stores, and `format` in the result says which one the record is:
+
+- `'base64'`: `data` is a base64 string, and `content_hash` is the SHA-256 of the decoded
+  bytes. This is what `upload()` writes by default, and what the CLI writes.
+- `'raw'`: `data` is any JSON value, and `content_hash` is the SHA-256 of its canonical JSON
+  (`json.dumps(data, sort_keys=True, separators=(',', ':'))`, non-ASCII escaped as `\uXXXX`).
+  This is what `upload(content, { raw: true })` writes.
+
+String `data` is base64 when `content_hash` is the hash of its decoded bytes, else raw (a
+document that is a JSON string) when it is the hash of the string as a JSON value. Both cannot
+match. For a raw record, `download()` returns `file` as the UTF-8 bytes of the JSON text that
+`content_hash` covers, so `sha256(file)` equals `metadata.content_hash` for both formats, and
+`document` as the JSON value. The canonical JSON is taken from the response text, so floats
+such as `2.0` and integers beyond 2^53 keep the form the gateway hashed.
+
+Only the SDK accepts raw records written by SDK 0.6.x or earlier, whose `content_hash` covers
+`JSON.stringify(data)`. The CLI does not verify those records.
 
 #### `downloadDocument(reference, options?): Promise<DocumentDownloadResult>`
 
-Download a raw JSON document from Swarm. Use for documents uploaded with `raw: true`.
+Download a JSON document from Swarm. Made for documents uploaded with `raw: true`; it also
+accepts a base64 record (see Record formats under `download()`, #241).
 
 **Parameters:**
 
@@ -424,8 +442,10 @@ Download a raw JSON document from Swarm. Use for documents uploaded with `raw: t
 
 ```typescript
 interface DocumentDownloadResult {
-  document: Record<string, unknown>;  // The raw JSON document
-  metadata: DocumentMetadata;
+  document: Record<string, unknown>;  // The raw JSON document; base64 record: the base64 string as stored
+  metadata: DocumentMetadata;         // includes encryption when the record has it
+  format: 'base64' | 'raw';           // the record format, detected from the record (#241)
+  file?: Uint8Array;                  // base64 record only: the decoded bytes
   verified?: boolean;                 // as for download()
   verification?: SignatureVerification;
   signatures?: NotarySignature[];
@@ -448,11 +468,9 @@ interface DocumentDownloadResult {
 | `PaymentOutcomeError` | an idempotency stop code | x402 mode with `payForReads`: the gateway answered the paid read with one of the three stop codes |
 | `GatewayConnectionError` | `INVALID_RESPONSE` | The success body cannot be read or is not JSON (#173, #179) |
 | `GatewayConnectionError` | `INVALID_RESPONSE` | The body is not an object with a `data` field and a string `content_hash`, directly or under `metadata` (#179) |
-| `ProvenanceError` | `CONTENT_HASH_MISMATCH` | `content_hash` is not the SHA-256 of the canonical JSON of `data`, nor of `JSON.stringify(data)` (SDK 0.6.x) |
+| `ProvenanceError` | `CONTENT_HASH_MISMATCH` | `content_hash` matches neither format: it is not the SHA-256 of the canonical JSON of `data`, nor of `JSON.stringify(data)` (SDK 0.6.x), nor (string `data` only) of the base64-decoded `data` |
 
-When the record's hash proves that it is a base64 upload, the `CONTENT_HASH_MISMATCH`
-message says to use `download()` (#190). A record whose hash proves neither format gets no
-hint. After a paid read (`payForReads`), an `INVALID_RESPONSE` or `CONTENT_HASH_MISMATCH`
+After a paid read (`payForReads`), an `INVALID_RESPONSE` or `CONTENT_HASH_MISMATCH`
 error carries `error.payment`, and its message says that a payment was sent (#190).
 
 ---
