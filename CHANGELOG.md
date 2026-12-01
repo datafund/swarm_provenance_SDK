@@ -270,9 +270,11 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   the error above. (#123)
 - `fromPrivateKey` signers prepare, sign and send the raw transaction themselves, with the same
   steps as viem's `sendTransaction` for a local account. (#123)
-- Writes check their input and throw `ChainValidationError` before any network call, instead of
-  sending a transaction the contract reverts. `mergeTransform()` checks `newDataType` like the
-  other data types. (#123)
+- Writes check their input and throw `ChainValidationError` before any network call. Most of
+  these checks are new; before, the transaction was sent and the contract reverted. 0.6.1
+  already refused some of them, a few only after an on-chain read. The README section
+  [Behavior changes since v0.6.1](README.md#behavior-changes-since-v061) lists them.
+  `mergeTransform()` checks `newDataType` like the other data types. (#123)
 - `getUserDataRecordsPaginated()` throws `ChainValidationError` for a negative or non-integer
   `offset` or `limit`. It threw `ChainConnectionError`. (#123)
 - `new ChainClient()` throws `ChainConfigurationError` for a malformed `contractAddress` or a

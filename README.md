@@ -787,7 +787,9 @@ await chain.getProvenanceChain(dataHash, 10);
 // => ChainProvenanceRecord[]: ancestors + descendants up to maxDepth, in BFS order (not topological).
 //    Edges: transformationLinks (children) and parents. Rejects if any lookup fails.
 //    0.7.0 (unreleased): `parents` and the rejection on a failed child or parent lookup are
-//    new. 0.6.1 has no `parents`, and it skips failed child and parent lookups.
+//    new. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
+//    hash that reads as unregistered now rejects with DataNotRegisteredError; 0.6.1 skipped it.
+//    See "Behavior changes since v0.6.1".
 
 // The same, plus whether maxDepth cut the traversal off (new in 0.7.0, unreleased)
 await chain.getProvenanceChainResult(dataHash, 10);
