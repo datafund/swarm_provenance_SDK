@@ -302,15 +302,18 @@ first, as for anchoring.
 
 - `recordTransformation(originalHash, newHash, description)` and
   `mergeTransform(sourceHashes, newHash, description, newDataType?)` write them.
-- Every parent (the original hash, or every merge source) must already be anchored by the
-  signer's address and have status `ACTIVE`. Anchor it first with `anchor()`. The SDK does not
-  check ownership or status before sending, so the transaction reverts if a parent fails
+- Every parent (the original hash, or every merge source) must be owned by the signer's
+  address (for example, anchored by it with `anchor()`) and have status `ACTIVE`. The SDK does
+  not check ownership or status before sending, so the transaction reverts if a parent fails
   this.
+- A parent can have at most 100 transformation links. After that the contract reverts with
+  "Max transformations reached". The SDK does not check this first.
 - `newHash` must not be registered: the contract registers it. Do not anchor it first, or the
   SDK refuses the write.
 - `description` is 1 to 256 UTF-8 bytes; anything else throws `ChainValidationError`.
 
 First run a read-only check of the parent. Show its output to the user and ask for approval.
+For a merge, run the same checks for every source hash before `mergeTransform`.
 
 ```js
 // lineage-check.mjs
@@ -353,16 +356,16 @@ console.log(result.txHash, result.explorerUrl, result.newHash);
 
 The result has `txHash`, `blockNumber`, `gasUsed`, `explorerUrl`, `originalHash`, `newHash`
 and `description`. To link the new hash to its Swarm reference, send a separate
-`setStorageRef(newHash, reference)` transaction: owner only, once per record, and with the
-same approval rule.
+`setStorageRef(newHash, reference)` transaction (new in 0.7.0): owner only, once per record,
+and with the same approval rule.
 
 Reading needs no wallet:
 
 - `getProvenanceChain(hash, maxDepth?)` reads the lineage graph.
   `getTransformationParents(hash)` and `getTransformationLinks(hash)` read one step.
-- New in 0.7.0: `getProvenanceChainResult(hash, maxDepth?)`, which also says whether
-  `maxDepth` cut the graph off (`complete`, `truncated`), and the `parents` field on the
-  records. The other functions are also in 0.6.1.
+- New in 0.7.0: `setStorageRef()`, `getProvenanceChainResult(hash, maxDepth?)`, which also
+  says whether `maxDepth` cut the graph off (`complete`, `truncated`), and the `parents` field
+  on the records. The other functions are also in 0.6.1.
 - The `base-sepolia` preset supports transformation links and merges. Merges need a contract
   with merge support (v2 or later). For a custom `contractAddress`, check with
   `supportsTransformationLinks()` first.
