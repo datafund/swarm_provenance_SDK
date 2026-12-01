@@ -241,12 +241,29 @@ Publishing is automated via `.github/workflows/publish.yml`:
 - There is no npm version comparison. If the tip of `main` sets an unpublished version lower than `latest` (for example a 0.6.2 hotfix after 0.7.0), that version publishes and moves `latest` back. The workflow cannot publish such a hotfix under a tag other than `latest`.
 - If version unchanged: skips publish (safe for non-release merges), and pushes the tag only if it is missing and the commit is the tip of `main` (see above)
 
+#### npm authentication
+
+`publish.yml` publishes with npm trusted publishing (OIDC). There is no npm token in the repository.
+- The publish job has `id-token: write` and runs `npm publish --access public --provenance` on Node 24 (npm 11).
+- npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher).
+- Evidence: 0.6.1 on npm shows `_npmUser` "GitHub Actions <npm-oidc-no-reply@github.com>", and its SLSA provenance names `.github/workflows/publish.yml`, `refs/heads/main` of `datafund/swarm_provenance_SDK` (`npm view @datafund/swarm-provenance@0.6.1 dist.attestations`).
+- If the workflow file or the repository is renamed, update the trusted publisher on npmjs.com first. Otherwise the publish step fails with an authentication error, and nothing is published.
+- npm maintainers of the package (`npm view @datafund/swarm-provenance maintainers`) can change that setting and deprecate versions. Deprecation is manual (see below); the workflow never does it.
+
 To release a new version:
 1. On `development`, bump version: edit `package.json` `"version"` field
 2. Commit: `chore: bump version to X.Y.Z`
-3. Add the version's entry to `CHANGELOG.md`: what changed for users, with issue numbers, and any open release-gate items
-4. Create PR `development` → `main`
-5. After merge, npm publish happens automatically (if the commit is still the tip of `main`; see Releasing)
+3. Add the version's entry to `CHANGELOG.md`: what changed for users, with issue numbers, and any open release-gate items. Check every entry against the code at the head of `development` and at the previous tag (`git show vX.Y.Z:<path>`), including entries written before later pull requests changed the same code.
+4. Before the release pull request, check:
+   - CI passes on the head of `development`.
+   - `pnpm test` passes in a `node:18` container (`docker run --rm -v "$PWD:/repo:ro" node:18 bash -c "corepack enable; cp -r /repo /tmp/w && cd /tmp/w && rm -rf node_modules && pnpm install --frozen-lockfile && pnpm test"`). CI tests Node 18, and a local run on a newer Node can pass while Node 18 fails.
+   - The version is not on npm yet (`npm view @datafund/swarm-provenance versions`), and its tag does not exist (`git ls-remote --tags origin vX.Y.Z`).
+5. Create PR `development` → `main`, and merge it with a merge commit.
+6. After merge, npm publish happens automatically (if the commit is still the tip of `main`; see Releasing). Then check:
+   - the "Publish to npm" run for the merge commit passed;
+   - `npm view @datafund/swarm-provenance version` shows the new version, and `npm view @datafund/swarm-provenance@X.Y.Z dist.attestations` shows its provenance;
+   - `git ls-remote --tags origin vX.Y.Z` shows the tag.
+7. If an older version must not be used any more, deprecate it by hand with a maintainer's npm login: `npm deprecate @datafund/swarm-provenance@X.Y.Z "<reason and the version to upgrade to>"`.
 
 ### CI
 
