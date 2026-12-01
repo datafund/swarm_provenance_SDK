@@ -786,8 +786,8 @@ await chain.getChildHashes(dataHash);  // => string[]
 await chain.getProvenanceChain(dataHash, 10);
 // => ChainProvenanceRecord[]: ancestors + descendants up to maxDepth, in BFS order (not topological).
 //    Edges: transformationLinks (children) and parents. Rejects if any lookup fails.
-//    0.7.0 (unreleased): `parents` and the rejection on a failed child or parent lookup are
-//    new. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
+//    0.7.0 (unreleased): `parents` and the rejection when reading a node's children or parents
+//    fails are new. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
 //    hash that reads as unregistered now rejects with DataNotRegisteredError; 0.6.1 skipped it.
 //    See "Behavior changes since v0.6.1".
 
@@ -960,7 +960,7 @@ message comes from Node itself.
 
 | Network | Preset | Contract | RPC (primary, then fallbacks) |
 |---------|--------|----------|-------------------------------|
-| Base Sepolia (testnet) | `base-sepolia` | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | publicnode → tenderly → sepolia.base.org |
+| Base Sepolia (testnet) | `base-sepolia` | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` (v4) | publicnode → tenderly → sepolia.base.org |
 | Base (mainnet) | `base` | Not yet deployed: `new ChainClient({ chain: 'base' })` throws `ChainConfigurationError` | mainnet.base.org |
 
 ### Contract versions
