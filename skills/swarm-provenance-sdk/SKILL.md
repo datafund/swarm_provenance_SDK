@@ -304,9 +304,11 @@ first, as for anchoring.
   `mergeTransform(sourceHashes, newHash, description, newDataType?)` write them.
 - Every parent (the original hash, or every merge source) must be owned by the signer's
   address (for example, anchored by it with `anchor()`) and have status `ACTIVE`. The SDK does
-  not check ownership or status first. If a parent fails this, the write fails with
-  `ChainTransactionError` naming the contract's reason; nothing is sent. With a fixed
-  `gasLimit` on `ChainClient`, the transaction is sent, reverts and still costs gas.
+  not check ownership or status first. If a parent fails this, a `fromPrivateKey` signer
+  fails the write with `ChainTransactionError` naming the contract's reason, because gas is
+  estimated first; nothing is sent. With a fixed `gasLimit` on `ChainClient`, or with a
+  browser wallet (`fromEip1193Provider`) that lets the user confirm a failing transaction,
+  the transaction is sent, reverts and still costs gas.
 - A parent (and every merge source) can have at most 100 transformation links. The SDK does
   not check this first. After that, the write fails the same way, with the reason "Max
   transformations reached".
@@ -315,29 +317,27 @@ first, as for anchoring.
 - `description` is 1 to 256 UTF-8 bytes; anything else throws `ChainValidationError`.
 
 First run a read-only check of the parent. Show its output to the user and ask for approval.
-For a merge, run the same checks for every source hash before `mergeTransform`.
+For a merge, run the same checks for every source hash before `mergeTransform`. The check
+needs no private key: it uses a `ChainClient` without a signer, and reads the signer's
+address from `SIGNER_ADDRESS`, which the user sets to their wallet address (not a secret).
 
 ```js
 // lineage-check.mjs
-import { ChainClient, DataStatus, fromPrivateKey } from '@datafund/swarm-provenance/chain';
+import { ChainClient, DataStatus } from '@datafund/swarm-provenance/chain';
 
-// The user sets ANCHOR_PRIVATE_KEY outside the conversation. Never ask for it or print it.
-const key = process.env.ANCHOR_PRIVATE_KEY;
-if (!key?.startsWith('0x')) throw new Error('ANCHOR_PRIVATE_KEY is not set: ask the user to set it');
+const me = process.env.SIGNER_ADDRESS?.toLowerCase(); // the wallet that will send the write
+if (!me) throw new Error('SIGNER_ADDRESS is not set: ask the user for their wallet address');
 
-const signer = await fromPrivateKey(key, 'https://base-sepolia-rpc.publicnode.com');
-const chain = new ChainClient({ chain: 'base-sepolia', signer });
+const chain = new ChainClient({ chain: 'base-sepolia' }); // read-only, no signer
 
 const originalHash = '<ORIGINAL_HASH>'; // anchored parent
 const newHash = '<NEW_HASH>'; // content_hash of the transformed data, not anchored
 if (!(await chain.verifyOnChain(originalHash))) throw new Error('Parent not anchored: anchor() it first');
 const record = await chain.getDataRecord(originalHash);
-const me = (await signer.getAddress()).toLowerCase();
 console.log('parent owned by signer:', record.owner.toLowerCase() === me);
 console.log('parent active:', record.status === DataStatus.ACTIVE);
 console.log('parent has room for a link:', record.transformationLinks.length < 100);
 console.log('new hash unregistered:', !(await chain.verifyOnChain(newHash)));
-console.log('balance:', (await chain.getBalance()).balanceEth);
 ```
 
 Run the send script only after the user approves:
