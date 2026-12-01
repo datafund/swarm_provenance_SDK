@@ -2630,6 +2630,37 @@ describe('both record formats in both download methods (#241)', () => {
     expect(result.verification?.results[0]?.dataHashValid).toBe(false);
   });
 
+  it('a base64 record with encryption returns it in metadata through both methods', async () => {
+    const record = { data: 'aGVsbG8=', content_hash: sha256Hex(toBytes('hello')), stamp_id: 's', encryption: 'aes-256-gcm' };
+    for (const body of [JSON.stringify(record), wrap(JSON.stringify(record))]) {
+      const viaFile = await viaDownload(body);
+      expect(viaFile.format).toBe('base64');
+      expect(viaFile.metadata.encryption).toBe('aes-256-gcm');
+
+      const viaDocument = await viaDownloadDocument(body);
+      expect(viaDocument.format).toBe('base64');
+      expect(viaDocument.metadata.encryption).toBe('aes-256-gcm');
+      expect(decode(viaDocument.file!)).toBe('hello');
+    }
+  });
+
+  it('tampered base64 data with a recomputed content_hash gives verified: false through downloadDocument()', async () => {
+    const original = fixture('base64-document.json');
+    const stored = JSON.parse(original) as { data: string; content_hash: string };
+    const changed = new TextEncoder().encode('hello provenance, changed');
+    const data = Buffer.from(changed).toString('base64');
+    const text = original.replace(stored.data, data).replace(stored.content_hash, sha256Hex(changed));
+    expect(text).not.toBe(original);
+    const result = await viaDownloadDocument(text);
+    expect(result.format).toBe('base64');
+    expect(decode(result.file!)).toBe('hello provenance, changed');
+    expect(result.verified).toBe(false);
+    expect(result.verification?.results[0]?.dataHashValid).toBe(false);
+
+    // Control: the untouched original verifies
+    expect((await viaDownloadDocument(original)).verified).toBe(true);
+  });
+
   it('a tampered base64 record through download() keeps the plain CONTENT_HASH_MISMATCH', async () => {
     const error = await failure('download', JSON.stringify({ data: 'aGVsbG8=', content_hash: '0'.repeat(64), stamp_id: 's' }));
     expect(error.code).toBe('CONTENT_HASH_MISMATCH');

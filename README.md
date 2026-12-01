@@ -588,7 +588,8 @@ What each method returns for the format it was not made for:
   covers, so `sha256(file) === metadata.content_hash` holds for both formats. `document` is the
   JSON value, and `metadata` is a `DocumentMetadata`.
 - `downloadDocument()` on a base64 record: `document` is the base64 string as stored, and
-  `file` is the decoded bytes.
+  `file` is the decoded bytes. `metadata.encryption` is kept, as in `download()`, so you can
+  tell when `file` is ciphertext.
 
 Notary signatures are checked the same way for both formats. Only the SDK accepts raw records
 written by SDK 0.6.x or earlier, whose `content_hash` covers `JSON.stringify(data)`. The CLI

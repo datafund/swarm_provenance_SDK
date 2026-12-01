@@ -908,9 +908,6 @@ export class ProvenanceClient {
   ): Promise<DownloadResult> {
     const canonicalData = canonicalDataOf(text, wrapped);
     const metadata = documentMetadataOf(record);
-    if (record['encryption'] !== undefined) {
-      metadata.encryption = record['encryption'] as string;
-    }
     const hashed = documentHashText(metadata.data, metadata.content_hash, canonicalData);
     if (hashed === undefined) throw this.hashMismatch(response);
 
@@ -1579,7 +1576,10 @@ function signaturesOf(body: Record<string, unknown>): NotarySignature[] | undefi
   return Array.isArray(body['signatures']) ? (body['signatures'] as NotarySignature[]) : undefined;
 }
 
-/** DocumentMetadata of a record, as downloadDocument() returns it */
+/**
+ * DocumentMetadata of a record, with the optional fields download() keeps:
+ * `encryption` says that a base64 record's `file` is ciphertext (#241)
+ */
 function documentMetadataOf(record: Record<string, unknown>): DocumentMetadata {
   const metadata: DocumentMetadata = {
     data: record['data'] as Record<string, unknown>,
@@ -1588,6 +1588,9 @@ function documentMetadataOf(record: Record<string, unknown>): DocumentMetadata {
   };
   if (record['provenance_standard'] !== undefined) {
     metadata.provenance_standard = record['provenance_standard'] as string;
+  }
+  if (record['encryption'] !== undefined) {
+    metadata.encryption = record['encryption'] as string;
   }
   return metadata;
 }

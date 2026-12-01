@@ -443,7 +443,7 @@ accepts a base64 record (see Record formats under `download()`, #241).
 ```typescript
 interface DocumentDownloadResult {
   document: Record<string, unknown>;  // The raw JSON document; base64 record: the base64 string as stored
-  metadata: DocumentMetadata;
+  metadata: DocumentMetadata;         // includes encryption when the record has it
   format: 'base64' | 'raw';           // the record format, detected from the record (#241)
   file?: Uint8Array;                  // base64 record only: the decoded bytes
   verified?: boolean;                 // as for download()
