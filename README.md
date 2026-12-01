@@ -871,7 +871,7 @@ new owner, delegate, or `anchorFor()` owner (use `anchor()` to register for your
 checks run after the chain check, still before sending. Addresses, in reads and writes, may be all
 lowercase, all uppercase or EIP-55 checksummed; a mixed-case address with a wrong checksum is
 refused (`ChainValidationError`, or `ChainConfigurationError` for `contractAddress`).
-All-uppercase is sent in lowercase, and results echo the address as sent. Some of these checks are
+All-uppercase is sent in lowercase, and results echo the address as sent. Most of these checks are
 new in 0.7.0 (unreleased). See [Behavior changes since v0.6.1](#behavior-changes-since-v061).
 
 ### Signer Factories
@@ -964,8 +964,9 @@ message comes from Node itself.
 ### Contract versions
 
 The DataProvenance contract has four deployments on Base Sepolia. They are named v1 to v4, in
-deployment order, as in the [contract repository](https://github.com/datafund/ConsentsBasedDataProvenance).
-The `base-sepolia` preset uses v4.
+deployment order, as in the
+[contract repository](https://github.com/datafund/ConsentsBasedDataProvenance). The
+`base-sepolia` preset uses v4.
 
 | Version | Address | Lineage support |
 |---------|---------|-----------------|
@@ -1035,11 +1036,14 @@ issue numbers and lists the open release-gate items.
   disabled the depth limit. Fractional depths are floored.
 - Records from `getProvenanceChain()` carry `parents` (new, optional; additive).
 - Chain input checks (#123): most of the checks listed under "Input checks" are new. The writes
-  now throw `ChainValidationError` before any network call, instead of sending a transaction
-  that the contract reverts. 0.6.1 already refused a `storageRef` that is not 64 hex characters,
-  such as an encrypted (128 hex) reference. `mergeTransform()` now validates `newDataType` like the other data types:
-  empty, whitespace-only or over 64 UTF-8 bytes is refused. Whitespace-only is stricter than the
-  contract, which accepts it; `anchor()`, `anchorFor()` and `batchAnchor()` already refused it.
+  now run these checks locally and throw `ChainValidationError` before any network call. Before,
+  most of them reached the contract and reverted there. Exceptions: 0.6.1 already refused a
+  `storageRef` that is not 64 hex characters, such as an encrypted (128 hex) reference, and an
+  empty or whitespace-only data type in `anchor()`, `anchorFor()` and `batchAnchor()`. 0.6.1
+  also refused a transformation from a hash to itself, and a merge whose new hash is among its
+  sources, but only after an on-chain read found the hash registered. `mergeTransform()` now
+  validates `newDataType` like the other data types: empty, whitespace-only or over 64 UTF-8
+  bytes is refused. Whitespace-only is stricter than the contract, which accepts it.
   `getUserDataRecordsPaginated()` throws `ChainValidationError` for a negative or non-integer
   `offset` or `limit` (was a mislabelled `ChainConnectionError`). `new ChainClient()` throws
   `ChainConfigurationError` for a malformed `contractAddress` or a `gasLimit` that is not a
@@ -1228,7 +1232,8 @@ issue numbers and lists the open release-gate items.
 
 ### Breaking Changes in v0.5.0
 
-The switch to the v2 contract (`0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`) changes the `ChainProvenanceRecord` type:
+The switch to the v2 contract (`0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`) changes the
+`ChainProvenanceRecord` type:
 
 ```typescript
 // Before (v0.4.x)

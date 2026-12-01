@@ -390,12 +390,12 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 
 - **Contract**: DataProvenance v4 on Base Sepolia (the contract repository names its deployments v1 to v4)
 - **v4 address**: `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`
-- **v1**: `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`. It has only `recordTransformation`.
+- **v1**: `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`. Of the lineage functions, it has only `recordTransformation`.
 - **v1 links**: v1 stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event.
 - **v2**: `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`. It has all five lineage functions.
 - **v3**: `0xb309dDe00819668ac74075813108659d4332D2cC`. It has all five lineage functions.
 - **Preset per release**: 0.1.0 to 0.4.0 use v1, 0.5.x uses v2, 0.6.1 and later use v4.
-- **"v2" in code**: `supportsTransformationLinks` and `TransformationLink` mean contract v2 and later.
+- **Identifiers**: `supportsTransformationLinks` and `TransformationLink` keep their names. They apply to contract v2 and later.
 - **RPC**: `base-sepolia-rpc.publicnode.com`, falling back to `base-sepolia.gateway.tenderly.co` then `sepolia.base.org` (`PRESET_RPC_FALLBACKS`, applied only for `chain: 'base-sepolia'`, never via spread presets). `sepolia.base.org` is last because it has had partial outages where `eth_chainId` answers but `eth_call` returns 503 (#101). Never health-probe with `eth_chainId`/`eth_blockNumber`.
 - **Explorer**: https://sepolia.basescan.org/address/0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322
 
