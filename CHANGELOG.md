@@ -271,7 +271,7 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 - `fromPrivateKey` signers prepare, sign and send the raw transaction themselves, with the same
   steps as viem's `sendTransaction` for a local account. (#123)
 - Writes check their input and throw `ChainValidationError` before any network call. Most of
-  these checks are new; before, the transaction was sent and the contract reverted. 0.6.1
+  these checks are new; before, most of them reached the contract and reverted there. 0.6.1
   already refused some of them, a few only after an on-chain read. The README section
   [Behavior changes since v0.6.1](README.md#behavior-changes-since-v061) lists them.
   `mergeTransform()` checks `newDataType` like the other data types. (#123)

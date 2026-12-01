@@ -332,7 +332,7 @@ await chain.anchor(contentHash, 'dataset');
 - **Notary signing**: Optional gateway signature (EIP-191) over the data hash and a timestamp; `download()` verifies it against the notary address (see [What `verified` means](#what-verified-means))
 - **Content check**: Automatic SHA-256 check on download (self-consistency only, see [Security model](#security-model))
 - **Blockchain anchoring**: Register data hashes on-chain for immutable provenance (see [Blockchain Anchoring (`/chain`)](#blockchain-anchoring-chain))
-- **Data lineage**: Record 1-to-1 transformations and N-to-1 merges on-chain, and walk the lineage graph of a hash (see [Read Operations](#read-operations-no-signer-required) and [Write Operations](#write-operations-signer-required)). Needs contract v2 or later (see [Contract versions](#contract-versions))
+- **Data lineage**: Record 1-to-1 transformations and N-to-1 merges on-chain, and walk the lineage graph of a hash (see [Read Operations](#read-operations-no-signer-required) and [Write Operations](#write-operations-signer-required)). Linking records and walking the graph need contract v2 or later (see [Contract versions](#contract-versions))
 - **Browser + Node.js**: Works in both environments with native `fetch`
 - **TypeScript first**: Full type definitions included
 
