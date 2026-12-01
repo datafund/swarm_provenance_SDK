@@ -304,10 +304,12 @@ first, as for anchoring.
   `mergeTransform(sourceHashes, newHash, description, newDataType?)` write them.
 - Every parent (the original hash, or every merge source) must be owned by the signer's
   address (for example, anchored by it with `anchor()`) and have status `ACTIVE`. The SDK does
-  not check ownership or status before sending, so the transaction reverts if a parent fails
-  this.
-- A parent can have at most 100 transformation links. After that the contract reverts with
-  "Max transformations reached". The SDK does not check this first.
+  not check ownership or status first. If a parent fails this, the write fails with
+  `ChainTransactionError` naming the contract's reason; nothing is sent. With a fixed
+  `gasLimit` on `ChainClient`, the transaction is sent, reverts and still costs gas.
+- A parent (and every merge source) can have at most 100 transformation links. The SDK does
+  not check this first. After that, the write fails the same way, with the reason "Max
+  transformations reached".
 - `newHash` must not be registered: the contract registers it. Do not anchor it first, or the
   SDK refuses the write.
 - `description` is 1 to 256 UTF-8 bytes; anything else throws `ChainValidationError`.
@@ -333,6 +335,7 @@ const record = await chain.getDataRecord(originalHash);
 const me = (await signer.getAddress()).toLowerCase();
 console.log('parent owned by signer:', record.owner.toLowerCase() === me);
 console.log('parent active:', record.status === DataStatus.ACTIVE);
+console.log('parent has room for a link:', record.transformationLinks.length < 100);
 console.log('new hash unregistered:', !(await chain.verifyOnChain(newHash)));
 console.log('balance:', (await chain.getBalance()).balanceEth);
 ```
