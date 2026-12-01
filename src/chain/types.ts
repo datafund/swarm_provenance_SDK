@@ -15,7 +15,7 @@ export enum DataStatus {
   DELETED = 2,
 }
 
-/** On-chain transformation link (v2 struct) */
+/** On-chain transformation link (contract v2 and later) */
 export interface TransformationLink {
   newDataHash: string;
   description: string;

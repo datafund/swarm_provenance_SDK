@@ -270,9 +270,11 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   the error above. (#123)
 - `fromPrivateKey` signers prepare, sign and send the raw transaction themselves, with the same
   steps as viem's `sendTransaction` for a local account. (#123)
-- Writes check their input and throw `ChainValidationError` before any network call, instead of
-  sending a transaction the contract reverts. `mergeTransform()` checks `newDataType` like the
-  other data types. (#123)
+- Writes check their input and throw `ChainValidationError` before any network call. Most of
+  these checks are new; before, most of them reached the contract and reverted there. 0.6.1
+  already refused some of them, a few only after an on-chain read. The README section
+  [Behavior changes since v0.6.1](README.md#behavior-changes-since-v061) lists them.
+  `mergeTransform()` checks `newDataType` like the other data types. (#123)
 - `getUserDataRecordsPaginated()` throws `ChainValidationError` for a negative or non-integer
   `offset` or `limit`. It threw `ChainConnectionError`. (#123)
 - `new ChainClient()` throws `ChainConfigurationError` for a malformed `contractAddress` or a
@@ -425,6 +427,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `docs/api.md` say that refunds should not be expected, as the README does. They no longer
   mention asking for a refund. The error code and type are unchanged, and a unit test keeps the
   wording in step with the README.
+- The README and doc comments name the DataProvenance contract versions v1 to v4, as the
+  contract repository does, and say which versions support lineage. The default Base Sepolia
+  contract is v4. The README feature list links to the lineage reads and writes. (#238)
 
 ### CI and repository
 

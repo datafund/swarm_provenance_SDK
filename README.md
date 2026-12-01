@@ -331,7 +331,8 @@ await chain.anchor(contentHash, 'dataset');
 - **Automatic stamp management**: Acquires stamps from the pool automatically
 - **Notary signing**: Optional gateway signature (EIP-191) over the data hash and a timestamp; `download()` verifies it against the notary address (see [What `verified` means](#what-verified-means))
 - **Content check**: Automatic SHA-256 check on download (self-consistency only, see [Security model](#security-model))
-- **Blockchain anchoring**: Register data hashes on-chain for immutable provenance
+- **Blockchain anchoring**: Register data hashes on-chain for immutable provenance (see [Blockchain Anchoring (`/chain`)](#blockchain-anchoring-chain))
+- **Data lineage**: Record 1-to-1 transformations and N-to-1 merges on-chain, and walk the lineage graph of a hash (see [Read Operations](#read-operations-no-signer-required) and [Write Operations](#write-operations-signer-required)). Linking records and walking the graph need contract v2 or later (see [Contract versions](#contract-versions))
 - **Browser + Node.js**: Works in both environments with native `fetch`
 - **TypeScript first**: Full type definitions included
 
@@ -775,7 +776,7 @@ await chain.hasAddressAccessed(dataHash, '0x...');  // => boolean
 // Check delegate authorization
 await chain.isAuthorizedDelegate(owner, delegate);  // => boolean
 
-// Transformation links and parents (v2 contract)
+// Transformation links and parents (contract v2 and later)
 await chain.getTransformationLinks(dataHash);
 // => TransformationLink[] ({ newDataHash, description })
 await chain.getTransformationParents(dataHash);  // => string[]
@@ -785,14 +786,18 @@ await chain.getChildHashes(dataHash);  // => string[]
 await chain.getProvenanceChain(dataHash, 10);
 // => ChainProvenanceRecord[]: ancestors + descendants up to maxDepth, in BFS order (not topological).
 //    Edges: transformationLinks (children) and parents. Rejects if any lookup fails.
+//    0.7.0 (unreleased): `parents` and the rejection when reading a node's children or parents
+//    fails are new. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
+//    hash that reads as unregistered now rejects with DataNotRegisteredError; 0.6.1 skipped it.
+//    See "Behavior changes since v0.6.1".
 
-// The same, plus whether maxDepth cut the traversal off
+// The same, plus whether maxDepth cut the traversal off (new in 0.7.0, unreleased)
 await chain.getProvenanceChainResult(dataHash, 10);
 // => { records, complete, truncated }: complete is false if a node at maxDepth has a parent or
 //    child that was not visited (or its parents could not be looked up); truncated lists those
 //    nodes. A lineage exactly maxDepth deep is complete. Costs one extra call per node at maxDepth.
 
-// Detect v2 contract support
+// Detect lineage support: true on contract v2 to v4; false on v1 or if the read fails
 await chain.supportsTransformationLinks();  // => boolean
 
 // Health check and balance
@@ -818,7 +823,7 @@ await chain.recordAccess(dataHash);
 // Record 1-to-1 transformation
 await chain.recordTransformation(originalHash, newHash, 'filtered PII');
 
-// Record N-to-1 merge transformation (v2 contract)
+// Record N-to-1 merge transformation (contract v2 and later)
 await chain.mergeTransform(
   [sourceHash1, sourceHash2],
   mergedHash,
@@ -855,20 +860,21 @@ await chain.batchSetDataStatus([
 ```
 
 **Input checks.** Writes refuse, with `ChainValidationError` and before any network call, input
-the contract would revert on: a zero data hash or merge source hash; a data type that is empty
-or over 64 UTF-8 bytes (a data type of only whitespace is refused too: stricter than the
-contract, which requires only a non-empty byte string); a transformation description that is empty or over 256 UTF-8 bytes; a `storageRef` equal
-to its data hash, or an encrypted (128 hex) Swarm reference, which does not fit the contract's
-`bytes32`; the zero `storageRef` in `setStorageRef()`; duplicate hashes or storage references in one `batchAnchor()` call; duplicate merge
-sources, or a merge's new hash among its sources; a transformation from a hash to itself; a
-status other than 0, 1 or 2; a hash repeated in one `batchSetDataStatus()` call with the status
-its previous entry in that call already sets; the zero address as owner, new owner or delegate;
-and the signer's own address as new owner, delegate, or `anchorFor()` owner (use `anchor()` to
-register for yourself). The signer checks run after the chain check, still before sending.
-Addresses, in reads and writes, may be all lowercase, all uppercase or EIP-55 checksummed; a
-mixed-case address with a wrong checksum is refused (`ChainValidationError`, or
-`ChainConfigurationError` for `contractAddress`). All-uppercase is sent in lowercase, and results
-echo the address as sent.
+the contract would revert on: a zero data hash or merge source hash; a data type that is empty or
+over 64 UTF-8 bytes (a data type of only whitespace is refused too: stricter than the contract,
+which requires only a non-empty byte string); a transformation description that is empty or over
+256 UTF-8 bytes; a `storageRef` equal to its data hash, or an encrypted (128 hex) Swarm reference,
+which does not fit the contract's `bytes32`; the zero `storageRef` in `setStorageRef()`; duplicate
+hashes or storage references in one `batchAnchor()` call; duplicate merge sources, or a merge's
+new hash among its sources; a transformation from a hash to itself; a status other than 0, 1 or 2;
+a hash repeated in one `batchSetDataStatus()` call with the status its previous entry in that call
+already sets; the zero address as owner, new owner or delegate; and the signer's own address as
+new owner, delegate, or `anchorFor()` owner (use `anchor()` to register for yourself). The signer
+checks run after the chain check, still before sending. Addresses, in reads and writes, may be all
+lowercase, all uppercase or EIP-55 checksummed; a mixed-case address with a wrong checksum is
+refused (`ChainValidationError`, or `ChainConfigurationError` for `contractAddress`).
+All-uppercase is sent in lowercase, and results echo the address as sent. Most of these checks are
+new in 0.7.0 (unreleased). See [Behavior changes since v0.6.1](#behavior-changes-since-v061).
 
 ### Signer Factories
 
@@ -954,8 +960,34 @@ message comes from Node itself.
 
 | Network | Preset | Contract | RPC (primary, then fallbacks) |
 |---------|--------|----------|-------------------------------|
-| Base Sepolia (testnet) | `base-sepolia` | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | publicnode → tenderly → sepolia.base.org |
+| Base Sepolia (testnet) | `base-sepolia` | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` (v4) | publicnode → tenderly → sepolia.base.org |
 | Base (mainnet) | `base` | Not yet deployed: `new ChainClient({ chain: 'base' })` throws `ChainConfigurationError` | mainnet.base.org |
+
+### Contract versions
+
+The DataProvenance contract has four deployments on Base Sepolia. They are named v1 to v4, in
+deployment order, as in the
+[contract repository](https://github.com/datafund/ConsentsBasedDataProvenance). The
+`base-sepolia` preset uses v4.
+
+| Version | Address | Lineage support |
+|---------|---------|-----------------|
+| v1 | `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64` | `recordTransformation` only. It stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event |
+| v2 | `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a` | All five lineage functions |
+| v3 | `0xb309dDe00819668ac74075813108659d4332D2cC` | All five lineage functions |
+| v4 (current) | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | All five lineage functions |
+
+The five lineage functions are `recordTransformation`, `recordMergeTransformation`,
+`getTransformationParents`, `getChildHashes` and `getTransformationLinks`.
+`supportsTransformationLinks()` calls `getTransformationLinks`, so it returns `false` on v1.
+
+The `base-sepolia` preset in each release:
+
+| SDK release | Contract |
+|-------------|----------|
+| 0.1.0 to 0.4.0 | v1 |
+| 0.5.0, 0.5.1 | v2 |
+| 0.6.1 and later | v4 |
 
 ### Behavior changes since v0.6.1
 
@@ -1005,11 +1037,15 @@ issue numbers and lists the open release-gate items.
 - `getProvenanceChain()` rejects a `NaN` `maxDepth` (`ChainValidationError`); before, NaN
   disabled the depth limit. Fractional depths are floored.
 - Records from `getProvenanceChain()` carry `parents` (new, optional; additive).
-- Chain input checks (#123): the writes listed under "Input checks" now throw
-  `ChainValidationError` before any network call, instead of sending a transaction that the
-  contract reverts. `mergeTransform()` now validates `newDataType` like the other data types:
-  empty, whitespace-only or over 64 UTF-8 bytes is refused. Whitespace-only is stricter than the
-  contract, which accepts it; `anchor()`, `anchorFor()` and `batchAnchor()` already refused it.
+- Chain input checks (#123): most of the checks listed under "Input checks" are new. The writes
+  now run these checks locally and throw `ChainValidationError` before any network call. Before,
+  most of them reached the contract and reverted there. Exceptions: 0.6.1 already refused a
+  `storageRef` that is not 64 hex characters, such as an encrypted (128 hex) reference, and an
+  empty or whitespace-only data type in `anchor()`, `anchorFor()` and `batchAnchor()`. 0.6.1
+  also refused a transformation from a hash to itself, and a merge whose new hash is among its
+  sources, but only after an on-chain read found the hash registered. `mergeTransform()` now
+  validates `newDataType` like the other data types: empty, whitespace-only or over 64 UTF-8
+  bytes is refused. Whitespace-only is stricter than the contract, which accepts it.
   `getUserDataRecordsPaginated()` throws `ChainValidationError` for a negative or non-integer
   `offset` or `limit` (was a mislabelled `ChainConnectionError`). `new ChainClient()` throws
   `ChainConfigurationError` for a malformed `contractAddress` or a `gasLimit` that is not a
@@ -1198,7 +1234,8 @@ issue numbers and lists the open release-gate items.
 
 ### Breaking Changes in v0.5.0
 
-The v2 contract update changes the `ChainProvenanceRecord` type:
+The switch to the v2 contract (`0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`) changes the
+`ChainProvenanceRecord` type:
 
 ```typescript
 // Before (v0.4.x)

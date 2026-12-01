@@ -222,6 +222,8 @@ pnpm format         # Prettier
 4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, create PR from `development` → `main`
 5. After merge to `main`, CI auto-publishes to npm and creates a git tag (if the commit is still the tip of `main`; see Releasing)
 
+A new user-facing feature also updates the docs hub README ([datafund/provenance](https://github.com/datafund/provenance)) and the dataprovenance.app docs page (`src/pages/docs.astro` in [datafund/dataprovenance-app](https://github.com/datafund/dataprovenance-app)).
+
 ### Releasing to npm
 
 Publishing is automated via `.github/workflows/publish.yml`:
@@ -386,8 +388,14 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 
 ### Contract
 
-- **Contract**: DataProvenance on Base Sepolia
-- **Address**: `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`
+- **Contract**: DataProvenance v4 on Base Sepolia (the contract repository names its deployments v1 to v4)
+- **v4 address**: `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`
+- **v1**: `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`. Of the lineage functions, it has only `recordTransformation`.
+- **v1 links**: v1 stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event.
+- **v2**: `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`. It has all five lineage functions.
+- **v3**: `0xb309dDe00819668ac74075813108659d4332D2cC`. It has all five lineage functions.
+- **Preset per release**: 0.1.0 to 0.4.0 use v1, 0.5.x uses v2, 0.6.1 and later use v4.
+- **Identifiers**: `supportsTransformationLinks` and `TransformationLink` keep their names. They apply to contract v2 and later.
 - **RPC**: `base-sepolia-rpc.publicnode.com`, falling back to `base-sepolia.gateway.tenderly.co` then `sepolia.base.org` (`PRESET_RPC_FALLBACKS`, applied only for `chain: 'base-sepolia'`, never via spread presets). `sepolia.base.org` is last because it has had partial outages where `eth_chainId` answers but `eth_call` returns 503 (#101). Never health-probe with `eth_chainId`/`eth_blockNumber`.
 - **Explorer**: https://sepolia.basescan.org/address/0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322
 
@@ -402,12 +410,12 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 | `getUserDataRecordsPaginated(address, offset, limit)` | Read | No | Get paginated record hashes |
 | `hasAddressAccessed(hash, address)` | Read | No | Check if address accessed hash |
 | `isAuthorizedDelegate(owner, delegate)` | Read | No | Check delegate authorization |
-| `getTransformationLinks(hash)` | Read | No | Get child transformation links (v2) |
+| `getTransformationLinks(hash)` | Read | No | Get child transformation links (contract v2 and later) |
 | `getTransformationParents(hash)` | Read | No | Get parent hashes (reverse traversal) |
 | `getChildHashes(hash)` | Read | No | Get child hashes (lightweight) |
-| `getProvenanceChain(hash, maxDepth?)` | Read | No | BFS traversal of provenance DAG; records carry `parents` (undefined at maxDepth) and `transformationLinks` (children). BFS order, not topological |
-| `getProvenanceChainResult(hash, maxDepth?)` | Read | No | Same traversal, returns `{ records, complete, truncated }` (#123). Also looks up parents of nodes at maxDepth: a node is truncated only if it has an unvisited parent or child, or that lookup fails (fail closed). `getProvenanceChain` skips that lookup |
-| `supportsTransformationLinks()` | Read | No | Detect v2 contract support |
+| `getProvenanceChain(hash, maxDepth?)` | Read | No | BFS traversal of provenance DAG; records carry `parents` (undefined at maxDepth; `parents` is new in 0.7.0) and `transformationLinks` (children). BFS order, not topological |
+| `getProvenanceChainResult(hash, maxDepth?)` | Read | No | New in 0.7.0 (unreleased). Same traversal, returns `{ records, complete, truncated }` (#123). Also looks up parents of nodes at maxDepth: a node is truncated only if it has an unvisited parent or child, or that lookup fails (fail closed). `getProvenanceChain` skips that lookup |
+| `supportsTransformationLinks()` | Read | No | True on contract v2 to v4; false on v1 or if the read fails |
 | `healthCheck()` | Read | No | Check RPC can serve contract reads (probes a real `eth_call`) |
 | `waitForTransaction(txHash, { event?, count?, timeout? })` | Read | No | Wait for a sent tx and check it emitted the expected event |
 | `getBalance()` | Read | Yes | Get signer's ETH balance |
@@ -416,7 +424,7 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 | `getDataHashByStorageRef(ref)` | Read | No | Reverse lookup: storage ref → data hash |
 | `recordAccess(hash)` | Write | Yes | Record access event |
 | `recordTransformation(orig, new, desc)` | Write | Yes | Record 1-to-1 data transformation |
-| `mergeTransform(sources, new, desc, type?)` | Write | Yes | Record N-to-1 merge transformation (v2) |
+| `mergeTransform(sources, new, desc, type?)` | Write | Yes | Record N-to-1 merge transformation (contract v2 and later) |
 | `setDataStatus(hash, status)` | Write | Yes | Set record status |
 | `transferOwnership(hash, newOwner)` | Write | Yes | Transfer data ownership |
 | `setDelegate(delegate, authorized)` | Write | Yes | Authorize/revoke delegate |

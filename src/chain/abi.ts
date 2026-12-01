@@ -6,7 +6,7 @@
  * The CLI's bundled ABI has the same function and event signatures; it differs only
  * in internalType spellings (uint8 vs enum DataProvenance.DataStatus) and the order
  * of the two registerData overloads.
- * Contract: Base Sepolia 0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322
+ * Contract: Base Sepolia 0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322 (v4)
  */
 export const DATA_PROVENANCE_ABI = [
   {

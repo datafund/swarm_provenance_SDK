@@ -1,6 +1,6 @@
 import type { ChainPreset } from './types.js';
 
-/** Base Sepolia testnet preset (v3 contract with storageRef support) */
+/** Base Sepolia testnet preset (DataProvenance v4, with storageRef support) */
 export const BASE_SEPOLIA: Readonly<ChainPreset> = Object.freeze({
   chainId: 84532,
   name: 'base-sepolia',
