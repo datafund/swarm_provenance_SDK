@@ -247,6 +247,7 @@ Publishing is automated via `.github/workflows/publish.yml`:
 - The publish job has `id-token: write` and runs `npm publish --access public --provenance` on Node 24 (npm 11).
 - npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher).
 - Evidence: 0.6.1 on npm shows `_npmUser` "GitHub Actions <npm-oidc-no-reply@github.com>", and its SLSA provenance names `.github/workflows/publish.yml`, `refs/heads/main` of `datafund/swarm_provenance_SDK` (`npm view @datafund/swarm-provenance@0.6.1 dist.attestations`).
+- Keep three settings in `publish.yml`, found when publishing was first set up (April 2026): Node 24 (the npm bundled with Node 22.22.2 failed); no `registry-url` in `actions/setup-node` (it sets `NODE_AUTH_TOKEN` from `GITHUB_TOKEN`, which overrides OIDC and made the publish fail with 404 errors); and `npm publish`, not `pnpm publish`.
 - If the workflow file or the repository is renamed, update the trusted publisher on npmjs.com first. Otherwise the publish step fails with an authentication error, and nothing is published.
 - npm maintainers of the package (`npm view @datafund/swarm-provenance maintainers`) can change that setting and deprecate versions. Deprecation is manual (see below); the workflow never does it.
 
