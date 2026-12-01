@@ -54,20 +54,14 @@ Base URL: `https://provenance-gateway.datafund.io` (default)
 5. Gateway uploads to Swarm, returns reference
 6. Use `client.upload(jsonObj, { raw: true })` or `client.upload(jsonStr, { raw: true })`
 
-### Download (default)
+### Download (both methods, #241)
+`download()` and `downloadDocument()` each accept both record formats; the result's `format` says which one the record is.
 1. Validate the reference (`checkedReference`: 64 or 128 hex, optional `0x` removed; else `INVALID_INPUT`, no request), then GET it from the gateway
-2. Parse response as ProvenanceMetadata (+ optional signatures)
-3. Verify content_hash matches decoded data (base64). Self-consistency only: hash and data come from the same response, so this does not bind the data to the reference (#123)
-4. If signed, verify signatures against notary address
-5. Return decoded file content as `Uint8Array`
-
-### Download (document)
-1. Validate the reference (as above), then GET it from the gateway
-2. Parse response — `data` field is raw JSON object (not base64)
-3. Verify content_hash matches the canonical JSON of `data` (lossless, from the response text), or `JSON.stringify(data)` for SDK 0.6.x uploads
-4. If signed, verify signatures
-5. Return `document` as `Record<string, unknown>`
-6. Use `client.downloadDocument(reference)` for this mode
+2. Parse the response (`recordOf`: direct, or wrapped under `metadata`). No `data` field or no string `content_hash` = `INVALID_RESPONSE` (#179)
+3. Detect the format from the record. Base64: string `data` whose decoded bytes hash to `content_hash` (`base64Content`). Raw: `content_hash` is SHA-256 of the canonical JSON of `data` (lossless, from the response text), or of `JSON.stringify(data)` for SDK 0.6.x uploads (`documentHashText`). A raw document can be a JSON string, so string `data` can be either; `downloadDocument()` tries raw first (as before #241), `download()` base64 first. Both cannot match. Neither = `CONTENT_HASH_MISMATCH`. Self-consistency only: hash and data come from the same response, so this does not bind the data to the reference (#123)
+4. If signed, verify signatures against notary address (same `data_hash` for both formats)
+5. `download()` returns `file` (base64: decoded bytes; raw: UTF-8 bytes of the JSON text `content_hash` covers, so `sha256(file) === content_hash` always) and, for raw, `document` and `DocumentMetadata`. `downloadDocument()` returns `document` = `data` (base64: the string as stored) and, for base64, `file` = decoded bytes
+6. Only the SDK accepts the 0.6.x `JSON.stringify` hash; the CLI does not
 
 ## Chain Write Safety (#115-#118)
 
