@@ -857,7 +857,7 @@ await chain.batchSetDataStatus([
 ]);
 ```
 
-**Input checks** (0.7.0, unreleased; this includes `mergeTransform()`). Writes refuse, with `ChainValidationError` and before any network call, input
+**Input checks.** These checks are new in 0.7.0 (unreleased). Writes refuse, with `ChainValidationError` and before any network call, input
 the contract would revert on: a zero data hash or merge source hash; a data type that is empty
 or over 64 UTF-8 bytes (a data type of only whitespace is refused too: stricter than the
 contract, which requires only a non-empty byte string); a transformation description that is empty or over 256 UTF-8 bytes; a `storageRef` equal
@@ -968,7 +968,7 @@ The `base-sepolia` preset uses v4.
 
 | Version | Address | Lineage support |
 |---------|---------|-----------------|
-| v1 | `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64` | `recordTransformation` only. It stores the description and links no records |
+| v1 | `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64` | `recordTransformation` only. It stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event |
 | v2 | `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a` | All five lineage functions |
 | v3 | `0xb309dDe00819668ac74075813108659d4332D2cC` | All five lineage functions |
 | v4 (current) | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | All five lineage functions |
@@ -981,7 +981,7 @@ The `base-sepolia` preset in each release:
 
 | SDK release | Contract |
 |-------------|----------|
-| 0.4.0 | v1 |
+| 0.1.0 to 0.4.0 | v1 |
 | 0.5.0, 0.5.1 | v2 |
 | 0.6.1 and later | v4 |
 
