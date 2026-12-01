@@ -89,33 +89,32 @@ This release contains the fixes from the 2026-09 audit. Version 0.6.1 was publis
   `PAYMENT_UNCONFIRMED` and carries `error.payment`. A signature rejected in the wallet throws
   `PaymentRefusedError`. Code that catches `GatewayConnectionError` around x402 calls no longer
   catches these. (#106, #107, PR #138; #112)
-- In any mode, a success response whose body is not valid JSON throws `GatewayConnectionError`
-  with code `INVALID_RESPONSE` and the HTTP status. This applies to `pricing()`, `acquireStamp()`,
-  `upload()`, `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()`. Before, a
-  raw `SyntaxError` escaped. `download()`, `downloadDocument()`, `notaryInfo()` and
-  `poolStatus()` also throw it for a success body that cannot be read, is not a JSON object, or
-  lacks the fields the method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned
-  empty values. `download()` and `downloadDocument()` report a record with no `data` field or no
-  string `content_hash` as `INVALID_RESPONSE`, not a raw `TypeError` or `CONTENT_HASH_MISMATCH`.
-  `pricing()`, `acquireStamp()` and `upload()` now check the fields they read too. `pricing()`
-  needs a boolean `x402_enabled`, and optional fields of the right type when present. `acquireStamp()` needs a `batch_id` of 64 hex
-  characters, a number `depth` and a string `size_name`. `upload()` needs a `reference` of 64 or
-  128 hex characters, with an optional `0x` prefix. Before, a body of `null` threw a raw
-  `TypeError`, `acquireStamp()` could return `batchId: undefined`, and `upload()` then sent that
-  as its stamp or returned no `reference`. `upload()` no longer sends the data after a malformed
-  pool answer.
-  `PoolStatus.lowReserveWarning` and `AcquiredStamp.fallbackUsed` are `false` when the gateway
-  leaves them out, and `INVALID_RESPONSE` when they are not booleans. A pool `batch_id` is
-  lowercased, as a caller's `stampId` is (#168). If the request was paid, the error carries
-  `error.payment`. After a paid `upload()` or `acquireStamp()`, an `INVALID_RESPONSE` for a
-  200 body that is valid JSON of the wrong shape does not advise a retry with the same
-  idempotency key, whether the caller passed the key or the SDK generated it in x402 mode. That
-  body is the gateway's own answer, so the retry does not return a valid answer: it gets the same
-  answer again, or `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` when the gateway did not store it. The
-  message says to contact the gateway operator with the transaction instead. When `upload()`
-  used a pool stamp, it also says to pass `stampId` back with a new idempotency key, so no
-  other stamp is needed. A body that could not be read or is not JSON keeps the keyed-retry
-  advice: it is not the gateway's answer. (#107, PR #138; #173, #179, #199)
+- In any mode, a success response whose body is not valid JSON throws `GatewayConnectionError` with
+  code `INVALID_RESPONSE` and the HTTP status. This applies to `pricing()`, `acquireStamp()`,
+  `upload()`, `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()`. Before, a raw
+  `SyntaxError` escaped. `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()` also
+  throw it for a success body that cannot be read, is not a JSON object, or lacks the fields the
+  method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned empty values.
+  `download()` and `downloadDocument()` report a record with no `data` field or no string
+  `content_hash` as `INVALID_RESPONSE`, not a raw `TypeError` or `CONTENT_HASH_MISMATCH`.
+  `pricing()`, `acquireStamp()` and `upload()` now check the fields they read too. `pricing()` needs
+  a boolean `x402_enabled`, and optional fields of the right type when present. `acquireStamp()`
+  needs a `batch_id` of 64 hex characters, a number `depth` and a string `size_name`. `upload()`
+  needs a `reference` of 64 or 128 hex characters, with an optional `0x` prefix. Before, a body of
+  `null` threw a raw `TypeError`, `acquireStamp()` could return `batchId: undefined`, and `upload()`
+  then sent that as its stamp or returned no `reference`. `upload()` no longer sends the data after
+  a malformed pool answer. `PoolStatus.lowReserveWarning` and `AcquiredStamp.fallbackUsed` are
+  `false` when the gateway leaves them out, and `INVALID_RESPONSE` when they are not booleans. A
+  pool `batch_id` is lowercased, as a caller's `stampId` is (#168). If the request was paid, the
+  error carries `error.payment`. After a paid `upload()` or `acquireStamp()`, an `INVALID_RESPONSE`
+  for a 200 body that is valid JSON of the wrong shape does not advise a retry with the same
+  idempotency key, whether the caller passed the key or the SDK generated it in x402 mode. That body
+  is the gateway's own answer, so the retry does not return a valid answer: it gets the same answer
+  again, or `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` when the gateway did not store it. The message
+  says to contact the gateway operator with the transaction instead. When `upload()` used a pool
+  stamp, it also says to pass `stampId` back with a new idempotency key, so no other stamp is
+  needed. A body that could not be read or is not JSON keeps the keyed-retry advice: it is not the
+  gateway's answer. (#107, PR #138; #173, #179, #199)
 - `fromEip1193Provider` and `fromViemWalletClient` signers implement `switchChain()`. A write
   on the wrong chain now asks the wallet to switch. Wallet users see a new prompt.
   `fromViemWalletClient` does this only when the client has `switchChain`. (#115, PR #139)
@@ -190,12 +189,12 @@ This release contains the fixes from the 2026-09 audit. Version 0.6.1 was publis
   price options and code. Before, `error.body` was not set on it. (#163)
 - x402 mode on Node 18 without Web Crypto throws `PaymentConfigurationError` that says how to
   fix it. Before, the library failed with an unclear error. (#106, PR #138)
-- x402 v2 shapes. A 402 message names the price from the `PAYMENT-REQUIRED` header when that
-  decodes to a payment request, else from the body's top level, else its `detail`. So a v2 402
-  that sends the price only in the header now names it, and a 402 with both (the gateway's
-  planned dual mode) names the v2 price the library pays. A header that decodes to a JSON
-  object without a readable `x402Version` and `accepts` is not a payment request: the message
-  then names the body's price, while x402 mode refuses that 402 with `PaymentRefusedError` and pays nothing. (#167, #209)
+- x402 v2 shapes. A 402 message names the price from the `PAYMENT-REQUIRED` header when that decodes
+  to a payment request, else from the body's top level, else its `detail`. So a v2 402 that sends
+  the price only in the header now names it, and a 402 with both (the gateway's planned dual mode)
+  names the v2 price the library pays. A header that decodes to a JSON object without a readable
+  `x402Version` and `accepts` is not a payment request: the message then names the body's price,
+  while x402 mode refuses that 402 with `PaymentRefusedError` and pays nothing. (#167, #209)
 - `payment.network` and `error.payment.network` have one format: the x402 v1 name
   (`'base-sepolia'`, `'base'`, or `payment.v1Network`), whichever x402 version paid. A v2
   receipt's `'eip155:84532'` is reported as `'base-sepolia'`. 402 price messages name networks
