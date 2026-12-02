@@ -1,6 +1,6 @@
 {
   "name": "@datafund/swarm-provenance",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "TypeScript SDK for Swarm Provenance: store data on the Swarm network, verify downloaded records and notary signatures, anchor data hashes on chain, and record and walk data lineage (transformations and merges)",
   "type": "module",
   "main": "./dist/index.cjs",
