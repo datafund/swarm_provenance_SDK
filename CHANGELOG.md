@@ -10,7 +10,8 @@ the git tags (`v0.1.0` to `v0.6.1`).
   `node_modules/@datafund/swarm-provenance`. The `AGENTS.md` link to `CLAUDE.md`, which is not
   in the package, now points to GitHub. The package description names storing, verifying,
   anchoring and lineage, the keywords add `data-provenance`, `ai-agents`, `audit-trail`,
-  `verification` and `mcp`, and the homepage is `https://dataprovenance.app`. (#246)
+  `verification` and `mcp`, and the homepage is the toolkit hub,
+  `https://github.com/datafund/provenance`. (#246)
 
 ## 0.7.0
 
