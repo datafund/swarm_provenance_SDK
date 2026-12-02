@@ -487,13 +487,11 @@ This release contains the fixes from the 2026-09 audit. Version 0.6.1 was publis
 
 ### Release gate gaps
 
-The release gate in #129 is not fully met. These items are open:
+The release gate in #129 is not fully met. The paid staging test from the #142 comment passed
+on 2026-12-02: a paid `upload()` against the staging gateway, retried with the same
+`idempotencyKey` and `stampId`, returned the first reference, carried `Idempotent-Replayed:
+true` and the first transaction, and the wallet paid once. These items are open:
 
-- The paid staging test has not been run. It is the test described in the #142 comment: a
-  paid `upload()` against the staging gateway, retried with the same `idempotencyKey` and
-  `stampId`. The retry must return the first reference, cause one USDC transfer on-chain, and
-  carry `Idempotent-Replayed: true`. The unit tests only use a stubbed gateway. The owner will
-  run this test.
 - #120 is open. These of its items are not done:
   - The `viem` peer range is still `^2.0.0`. The `@x402/*` range is narrowed.
   - `publish.yml` pins its actions by tag, not by SHA.
