@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,24 +84,34 @@ function relativeLinks(text: string): { target: string; line: number }[] {
 }
 
 describe.skipIf(npmMissing)('npm package contents (#246)', () => {
-  const work = mkdtempSync(join(tmpdir(), 'package-contents-'));
-  afterAll(() => rmSync(work, { recursive: true, force: true }));
+  // The copy and the pack run in beforeAll, so a skipped suite (no npm on a
+  // local machine) or a filtered run (vitest -t) does neither.
+  let work = '';
+  let dist: string[] = [];
+  let packed: string[] = [];
+  let skillFiles: string[] = [];
 
-  cpSync(root, work, {
-    recursive: true,
-    filter: (src) => {
-      const parts = relative(root, src).split(sep);
-      return !SKIP.has(parts[0]!) && !parts.includes('node_modules');
-    },
+  beforeAll(() => {
+    work = mkdtempSync(join(tmpdir(), 'package-contents-'));
+    cpSync(root, work, {
+      recursive: true,
+      filter: (src) => {
+        const parts = relative(root, src).split(sep);
+        return !SKIP.has(parts[0]!) && !parts.includes('node_modules');
+      },
+    });
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as unknown;
+    dist = distPaths(pkg);
+    for (const file of dist) {
+      mkdirSync(dirname(join(work, file)), { recursive: true });
+      writeFileSync(join(work, file), '// stub\n');
+    }
+    packed = packedFiles(work);
+    skillFiles = filesUnder(join(root, 'skills'), root);
   });
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as unknown;
-  const dist = distPaths(pkg);
-  for (const file of dist) {
-    mkdirSync(dirname(join(work, file)), { recursive: true });
-    writeFileSync(join(work, file), '// stub\n');
-  }
-  const packed = packedFiles(work);
-  const skillFiles = filesUnder(join(root, 'skills'), root);
+  afterAll(() => {
+    if (work) rmSync(work, { recursive: true, force: true });
+  });
 
   it('package.json names dist files to stub', () => {
     expect(dist).toContain('dist/index.js');
