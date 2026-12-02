@@ -3,7 +3,7 @@
 Release notes for `@datafund/swarm-provenance`. Versions before 0.7.0 have no entries here; see
 the git tags (`v0.1.0` to `v0.6.1`).
 
-## Unreleased
+## 0.7.1
 
 - The npm package now contains `AGENTS.md` and the agent skill
   `skills/swarm-provenance-sdk/SKILL.md`, so coding agents can read them in
