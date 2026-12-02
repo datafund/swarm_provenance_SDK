@@ -6,8 +6,8 @@ the git tags (`v0.1.0` to `v0.6.1`).
 ## 0.7.0
 
 This release contains the fixes from the 2026-09 audit. Version 0.6.1 was published on
-2026-04-08 and has none of them. The full list of behavior changes, with details, is in the
-README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-v061).
+2026-04-08 and has none of them. This file is the complete list of changes. The README section
+[Behavior changes since v0.6.1](README.md#behavior-changes-since-v061) summarizes the main ones.
 
 ### Breaking changes
 
@@ -89,33 +89,32 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `PAYMENT_UNCONFIRMED` and carries `error.payment`. A signature rejected in the wallet throws
   `PaymentRefusedError`. Code that catches `GatewayConnectionError` around x402 calls no longer
   catches these. (#106, #107, PR #138; #112)
-- In any mode, a success response whose body is not valid JSON throws `GatewayConnectionError`
-  with code `INVALID_RESPONSE` and the HTTP status. This applies to `pricing()`, `acquireStamp()`,
-  `upload()`, `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()`. Before, a
-  raw `SyntaxError` escaped. `download()`, `downloadDocument()`, `notaryInfo()` and
-  `poolStatus()` also throw it for a success body that cannot be read, is not a JSON object, or
-  lacks the fields the method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned
-  empty values. `download()` and `downloadDocument()` report a record with no `data` field or no
-  string `content_hash` as `INVALID_RESPONSE`, not `CONTENT_HASH_MISMATCH`. `pricing()`, `acquireStamp()` and
-  `upload()` now check the fields they read too. `pricing()` needs a boolean `x402_enabled`, and
-  optional fields of the right type when present. `acquireStamp()` needs a `batch_id` of 64 hex
-  characters, a number `depth` and a string `size_name`. `upload()` needs a `reference` of 64 or
-  128 hex characters, with an optional `0x` prefix. Before, a body of `null` threw a raw
-  `TypeError`, `acquireStamp()` could return `batchId: undefined`, and `upload()` then sent that
-  as its stamp or returned no `reference`. `upload()` no longer sends the data after a malformed
-  pool answer.
-  `PoolStatus.lowReserveWarning` and `AcquiredStamp.fallbackUsed` are `false` when the gateway
-  leaves them out, and `INVALID_RESPONSE` when they are not booleans. A pool `batch_id` is
-  lowercased, as a caller's `stampId` is (#168). If the request was paid, the error carries
-  `error.payment`. After a paid `upload()` or `acquireStamp()`, an `INVALID_RESPONSE` for a
-  200 body that is valid JSON of the wrong shape no longer advises a retry with the same
-  idempotency key, whether the caller passed the key or the SDK generated it in x402 mode. That
-  body is the gateway's own answer, so the retry does not return a valid answer: it gets the same
-  answer again, or `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` when the gateway did not store it. The
-  message says to contact the gateway operator with the transaction instead. When `upload()`
-  used a pool stamp, it also says to pass `stampId` back with a new idempotency key, so no
-  other stamp is needed. A body that could not be read or is not JSON keeps the keyed-retry
-  advice: it is not the gateway's answer. (#107, PR #138; #173, #179, #199)
+- In any mode, a success response whose body is not valid JSON throws `GatewayConnectionError` with
+  code `INVALID_RESPONSE` and the HTTP status. This applies to `pricing()`, `acquireStamp()`,
+  `upload()`, `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()`. Before, a raw
+  `SyntaxError` escaped. `download()`, `downloadDocument()`, `notaryInfo()` and `poolStatus()` also
+  throw it for a success body that cannot be read, is not a JSON object, or lacks the fields the
+  method needs. Before, a raw `TypeError` escaped or `notaryInfo()` returned empty values.
+  `download()` and `downloadDocument()` report a record with no `data` field or no string
+  `content_hash` as `INVALID_RESPONSE`, not a raw `TypeError` or `CONTENT_HASH_MISMATCH`.
+  `pricing()`, `acquireStamp()` and `upload()` now check the fields they read too. `pricing()` needs
+  a boolean `x402_enabled`, and optional fields of the right type when present. `acquireStamp()`
+  needs a `batch_id` of 64 hex characters, a number `depth` and a string `size_name`. `upload()`
+  needs a `reference` of 64 or 128 hex characters, with an optional `0x` prefix. Before, a body of
+  `null` threw a raw `TypeError`, `acquireStamp()` could return `batchId: undefined`, and `upload()`
+  then sent that as its stamp or returned no `reference`. `upload()` no longer sends the data after
+  a malformed pool answer. `PoolStatus.lowReserveWarning` and `AcquiredStamp.fallbackUsed` are
+  `false` when the gateway leaves them out, and `INVALID_RESPONSE` when they are not booleans. A
+  pool `batch_id` is lowercased, as a caller's `stampId` is (#168). If the request was paid, the
+  error carries `error.payment`. After a paid `upload()` or `acquireStamp()`, an `INVALID_RESPONSE`
+  for a 200 body that is valid JSON of the wrong shape does not advise a retry with the same
+  idempotency key, whether the caller passed the key or the SDK generated it in x402 mode. That body
+  is the gateway's own answer, so the retry does not return a valid answer: it gets the same answer
+  again, or `IDEMPOTENCY_KEY_DELIVERED_NOT_STORED` when the gateway did not store it. The message
+  says to contact the gateway operator with the transaction instead. When `upload()` used a pool
+  stamp, it also says to pass `stampId` back with a new idempotency key, so no other stamp is
+  needed. A body that could not be read or is not JSON keeps the keyed-retry advice: it is not the
+  gateway's answer. (#107, PR #138; #173, #179, #199)
 - `fromEip1193Provider` and `fromViemWalletClient` signers implement `switchChain()`. A write
   on the wrong chain now asks the wallet to switch. Wallet users see a new prompt.
   `fromViemWalletClient` does this only when the client has `switchChain`. (#115, PR #139)
@@ -130,8 +129,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   `DocumentDownloadResult` gain a required `format` field, so hand-built objects of these types
   no longer typecheck without it. See Verification. (#241)
 - `download()` reports a record with non-string `data` and a `content_hash` that matches
-  neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. Before, it was
-  `INVALID_RESPONSE`. (#241)
+  neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. In 0.6.1 such a
+  record usually threw a raw `TypeError` on Node (array `data` gave `CONTENT_HASH_MISMATCH`).
+  (#241)
 - `fromPrivateKey()` throws `ChainConfigurationError` instead of viem's plain `Error` for an
   invalid private key or an empty `rpcUrl`. See Chain. (#202)
 
@@ -190,10 +190,10 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   price options and code. Before, `error.body` was not set on it. (#163)
 - x402 mode on Node 18 without Web Crypto throws `PaymentConfigurationError` that says how to
   fix it. Before, the library failed with an unclear error. (#106, PR #138)
-- x402 v2 shapes. A 402 message names the price from the `PAYMENT-REQUIRED` header when that
-  decodes to a payment request, else from the body's top level, else its `detail`. So a v2 402
-  that sends the price only in the header now names it, and a 402 with both (the gateway's
-  planned dual mode) names the v2 price the library pays. A header that decodes to a JSON object without a readable
+- x402 v2 shapes. A 402 message names the price from the `PAYMENT-REQUIRED` header when that decodes
+  to a payment request, else from the body's top level, else its `detail`. So a v2 402 that sends
+  the price only in the header now names it, and a 402 with both (the gateway's planned dual mode)
+  names the v2 price the library pays. A header that decodes to a JSON object without a readable
   `x402Version` and `accepts` is not a payment request: the message then names the body's price,
   while x402 mode refuses that 402 with `PaymentRefusedError` and pays nothing. (#167, #209)
 - `payment.network` and `error.payment.network` have one format: the x402 v1 name
@@ -240,9 +240,9 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
     behaved this way.
   - Raw records written by SDK 0.6.x or earlier (`content_hash` over `JSON.stringify(data)`)
     are still accepted by both methods. The CLI does not accept them.
+  - `downloadDocument()` keeps `metadata.encryption`, as `download()` does. 0.6.1 dropped it.
 
-  This replaces the 0.7.0 error hints that named the other method for a record in its format
-  (#190). (#241)
+  In 0.6.1, `download()` rejected a raw record and `downloadDocument()` a base64 record. (#241)
 - The README and docs state only the guarantees the code gives. The content-hash check is a
   self-consistency check only. (#122, #123)
 
@@ -383,13 +383,13 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   the normal backoff. Before, `"1.5"` was read as 1 second. (#123)
 - A `Retry-After` delta-seconds value above `Number.MAX_SAFE_INTEGER` is treated as unreadable:
   `retryAfterSeconds` is undefined, a retry uses the normal backoff, and an
-  `IDEMPOTENCY_KEY_IN_PROGRESS` retry waits the 5 s default (before, 30 s). Before, such a value
-  was reported as, for example, `1e+23`. (#185)
+  `IDEMPOTENCY_KEY_IN_PROGRESS` retry waits the 5 s default. Before, such a value was reported
+  as, for example, `1e+23`. (#185)
 - The 429 retry waits at most 60 seconds for `Retry-After`. When a readable header asks for
   more, the SDK does not wait or retry: it throws the 429 error at once, with the same class
-  and code as when the retries run out. Before, it waited as long as the header said, also for
-  a date far in the future. `health()` returns `false` at once for such a 429. Before, it waited and
-  retried, and could return `true`. (#161)
+  and code as when the retries run out. Before, it waited as long as a delta-seconds header
+  said; a date was read as `NaN`, and the retry did not wait. `health()` returns `false` at once
+  for such a 429. Before, it waited and retried, and could return `true`. (#161)
 - Errors from a 429 with a readable `Retry-After` have `retryAfterSeconds`, the wait in seconds.
   This includes `GatewayConnectionError` and `StampError`, not only `PaymentRateLimitError`.
   (#161)
@@ -432,11 +432,15 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
   - Notary verification: `recoverSigner`, `computeNotaryDataHash`, `NOTARY_MESSAGE_FORMAT`,
     and the types `SignatureCheck` and `SignatureVerification` (#113).
   - Canonical JSON: `canonicalizeJsonText`, `canonicalizeJsonValue` (#114).
+  - Records: the type `RecordFormat` (#241).
   - Pricing and owner proof: `Pricing`, `PricingOptions`, `PriceQuote`, `OwnerSigner`,
     `ownerProofMessage` (#124).
 - New exports from `@datafund/swarm-provenance/chain`: `PRESET_RPC_FALLBACKS` (#101),
   `ReceiptTimeoutError` (#117), `rpcErrorMessage` (#118), and the types `ProvenanceChainResult`
-  (#123) and `ExpectedEvent` (#116).
+  (#123), `ExpectedEvent` (#116) and `StorageRefResult` (#148).
+- `verifyDataHash()`, `verifySignature()` and `verifyAllSignatures()` accept a `DocumentMetadata`
+  and an optional exact `canonicalData` text. `verifyAllSignatures()` results include
+  `dataHashValid` for each signature, and `recoveredAddress` when it was recovered. (#113, #114)
 
 ### Documentation
 
@@ -483,13 +487,11 @@ README section [Behavior changes since v0.6.1](README.md#behavior-changes-since-
 
 ### Release gate gaps
 
-The release gate in #129 is not fully met. These items are open:
+The release gate in #129 is not fully met. The paid staging test from the #142 comment passed
+on 2026-12-02: a paid `upload()` against the staging gateway, retried with the same
+`idempotencyKey` and `stampId`, returned the first reference, carried `Idempotent-Replayed:
+true` and the first transaction, and the wallet paid once. These items are open:
 
-- The paid staging test has not been run. It is the test described in the #142 comment: a
-  paid `upload()` against the staging gateway, retried with the same `idempotencyKey` and
-  `stampId`. The retry must return the first reference, cause one USDC transfer on-chain, and
-  carry `Idempotent-Replayed: true`. The unit tests only use a stubbed gateway. The owner will
-  run this test.
 - #120 is open. These of its items are not done:
   - The `viem` peer range is still `^2.0.0`. The `@x402/*` range is narrowed.
   - `publish.yml` pins its actions by tag, not by SHA.
