@@ -130,7 +130,8 @@ This release contains the fixes from the 2026-09 audit. Version 0.6.1 was publis
   no longer typecheck without it. See Verification. (#241)
 - `download()` reports a record with non-string `data` and a `content_hash` that matches
   neither format as `CONTENT_HASH_MISMATCH`, as `downloadDocument()` does. In 0.6.1 such a
-  record threw a raw `TypeError`. (#241)
+  record usually threw a raw `TypeError` on Node (array `data` gave `CONTENT_HASH_MISMATCH`).
+  (#241)
 - `fromPrivateKey()` throws `ChainConfigurationError` instead of viem's plain `Error` for an
   invalid private key or an empty `rpcUrl`. See Chain. (#202)
 
@@ -439,7 +440,7 @@ This release contains the fixes from the 2026-09 audit. Version 0.6.1 was publis
   (#123), `ExpectedEvent` (#116) and `StorageRefResult` (#148).
 - `verifyDataHash()`, `verifySignature()` and `verifyAllSignatures()` accept a `DocumentMetadata`
   and an optional exact `canonicalData` text. `verifyAllSignatures()` results include
-  `dataHashValid` and `recoveredAddress` for each signature. (#113, #114)
+  `dataHashValid` for each signature, and `recoveredAddress` when it was recovered. (#113, #114)
 
 ### Documentation
 
