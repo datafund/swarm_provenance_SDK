@@ -3,6 +3,16 @@
 Release notes for `@datafund/swarm-provenance`. Versions before 0.7.0 have no entries here; see
 the git tags (`v0.1.0` to `v0.6.1`).
 
+## 0.7.1
+
+- The npm package now contains `AGENTS.md` and the agent skill
+  `skills/swarm-provenance-sdk/SKILL.md`, so coding agents can read them in
+  `node_modules/@datafund/swarm-provenance`. The `AGENTS.md` link to `CLAUDE.md`, which is not
+  in the package, now points to GitHub. The package description names storing, verifying,
+  anchoring and lineage, the keywords add `data-provenance`, `ai-agents`, `audit-trail`,
+  `verification` and `mcp`, and the homepage is the toolkit hub,
+  `https://github.com/datafund/provenance`. (#246)
+
 ## 0.7.0
 
 This release contains the fixes from the 2026-09 audit. Version 0.6.1 was published on
