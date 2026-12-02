@@ -45,6 +45,6 @@ pnpm build
 `pnpm test:integration` needs a running gateway; run it when your change touches gateway
 calls and one is available.
 
-Read [`CLAUDE.md`](CLAUDE.md) for the architecture, the data flows, the payment and chain
-safety rules, the branching and release workflow, and the writing style. Base feature
-branches on `development`.
+Read [`CLAUDE.md`](https://github.com/datafund/swarm_provenance_SDK/blob/main/CLAUDE.md)
+for the architecture, the data flows, the payment and chain safety rules, the branching and
+release workflow, and the writing style. Base feature branches on `development`.

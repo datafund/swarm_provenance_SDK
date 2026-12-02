@@ -1,7 +1,7 @@
 {
   "name": "@datafund/swarm-provenance",
   "version": "0.7.0",
-  "description": "TypeScript SDK for Swarm Provenance - store and retrieve provenance data via the Swarm network",
+  "description": "TypeScript SDK for Swarm Provenance: store data on the Swarm network, verify downloaded records and notary signatures, anchor data hashes on chain, and record and walk data lineage (transformations and merges)",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -41,7 +41,9 @@
   "files": [
     "dist",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "AGENTS.md",
+    "skills"
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
@@ -62,7 +64,12 @@
     "datafund",
     "decentralized",
     "storage",
-    "blockchain"
+    "blockchain",
+    "data-provenance",
+    "ai-agents",
+    "audit-trail",
+    "verification",
+    "mcp"
   ],
   "author": "Datafund",
   "license": "MIT",
@@ -70,7 +77,7 @@
     "type": "git",
     "url": "https://github.com/datafund/swarm_provenance_SDK.git"
   },
-  "homepage": "https://provenance.datafund.io/",
+  "homepage": "https://github.com/datafund/provenance",
   "bugs": {
     "url": "https://github.com/datafund/swarm_provenance_SDK/issues"
   },

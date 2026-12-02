@@ -327,14 +327,19 @@ function checkX402Range(files: Files): { problems: string[]; facts?: Facts } {
   }
 
   // --- every backticked `>=X.Y.Z <M.N.0` in the docs ------------------------
-  // README.md, CLAUDE.md and the newest CHANGELOG.md section (the release the
-  // range ships in) must not state another range anywhere.
-  const newest = /^## .*\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(files.changelog);
-  if (!newest) problems.push('CHANGELOG.md: no "## " section found');
+  // README.md, CLAUDE.md and the CHANGELOG.md section of the release the range
+  // ships in must not state another range anywhere. That section is the newest
+  // one that states a range: a pending section on top with no range (for
+  // example "## Unreleased") does not hide the range of the release below it.
+  // When no section states a range, the newest section is checked (it has none).
+  const sections = [...files.changelog.matchAll(/^## .*\n[\s\S]*?(?=^## |(?![\s\S]))/gm)];
+  if (sections.length === 0) problems.push('CHANGELOG.md: no "## " section found');
+  const statesRange = (text: string) => /`(>= ?\d[^`]*<[^`]*)`/.test(collapse(text).text);
+  const release = sections.find((s) => statesRange(s[0])) ?? sections[0];
   const docs: [keyof Files, string, number][] = [
     ['readme', files.readme, 0],
     ['claudeMd', files.claudeMd, 0],
-    ['changelog', newest?.[0] ?? '', newest ? lineAt(files.changelog, newest.index) - 1 : 0],
+    ['changelog', release?.[0] ?? '', release ? lineAt(files.changelog, release.index ?? 0) - 1 : 0],
   ];
   for (const [file, text, offset] of docs) {
     const flat = collapse(text);
@@ -572,6 +577,31 @@ describe('@x402 peer range vs the CI test matrix (#214)', () => {
       const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
       const { files, line } = editedAt('changelog', new RegExp(`\`${loose(range)}\``), `\`${stale}\``);
       expect(problemsOf(files)).toContain(`CHANGELOG.md line ${line}: states the range "${stale}", package.json has "${range}"`);
+    });
+
+    it('checks the range of the release below a pending CHANGELOG.md section without a range', () => {
+      const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
+      const { files, line } = editedAt('changelog', new RegExp(`\`${loose(range)}\``), `\`${stale}\``);
+      const pending = '## Unreleased\n\n- An entry with no range.\n\n';
+      const first = /^## /m.exec(files.changelog);
+      if (!first) throw new Error('test setup: no "## " section in CHANGELOG.md');
+      const withPending = {
+        ...files,
+        changelog: files.changelog.slice(0, first.index) + pending + files.changelog.slice(first.index),
+      };
+      expect(problemsOf(withPending)).toContain(
+        `CHANGELOG.md line ${line + pending.split('\n').length - 1}: states the range "${stale}", package.json has "${range}"`
+      );
+    });
+
+    it('ignores the range of a release below the newest section that states one', () => {
+      const stale = `>=${show(lower)} <${v(upper[0], upper[1] - 2)}`;
+      const first = /^## /m.exec(base.changelog);
+      if (!first) throw new Error('test setup: no "## " section in CHANGELOG.md');
+      const older = `## 0.0.1\n\n- Peer range \`${stale}\`.\n\n`;
+      const sections = base.changelog.slice(first.index);
+      const files = { ...base, changelog: `${base.changelog.slice(0, first.index)}${sections}\n${older}` };
+      expect(problemsOf(files)).toBe('');
     });
 
     it('fails when the ci.yml comment names another upper bound', () => {
