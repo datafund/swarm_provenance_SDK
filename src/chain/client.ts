@@ -1,22 +1,42 @@
 import {
   createPublicClient,
+  decodeEventLog,
+  fallback,
   formatEther,
   http,
   type PublicClient,
   type Hex,
 } from 'viem';
 import { DATA_PROVENANCE_ABI } from './abi.js';
-import { CHAIN_PRESETS, ZERO_BYTES32, ZERO_ADDRESS } from './constants.js';
+import { ProvenanceError } from '../errors.js';
+import { CHAIN_PRESETS, PRESET_RPC_FALLBACKS, ZERO_BYTES32, ZERO_ADDRESS } from './constants.js';
 import {
   ChainConfigurationError,
   ChainConnectionError,
+  ChainError,
   ChainTransactionError,
   ChainValidationError,
   DataAlreadyRegisteredError,
   DataNotRegisteredError,
   SignerRequiredError,
+  ReceiptTimeoutError,
+  rpcErrorMessage,
+  sanitizeErrorText,
+  isAlreadyKnown,
 } from './errors.js';
-import { normalizeHash, validateDataType, validateAddress } from './validation.js';
+import {
+  normalizeHash,
+  normalizeRegisteredHash,
+  normalizeStorageRef,
+  validateDataType,
+  validateDescription,
+  normalizeAddress,
+  normalizeNonZeroAddress,
+  validateNoDuplicates,
+  validateStatus,
+  validateStorageRefFor,
+  validateCount,
+} from './validation.js';
 import {
   encodeRegisterData,
   encodeRegisterDataFor,
@@ -25,6 +45,7 @@ import {
   encodeRecordMergeTransformation,
   encodeSetDataStatus,
   encodeSetDelegate,
+  encodeSetStorageRef,
   encodeTransferDataOwnership,
   encodeBatchRegisterData,
   encodeBatchRecordAccess,
@@ -37,6 +58,7 @@ import type {
   ChainPreset,
   ChainProvenanceRecord,
   ChainSigner,
+  ProvenanceChainResult,
   RetryConfig,
   TransformationLink,
   AnchorResult,
@@ -46,6 +68,7 @@ import type {
   StatusResult,
   TransferResult,
   DelegateResult,
+  StorageRefResult,
   BatchResult,
   TransactionResult,
   DataStatus,
@@ -77,6 +100,12 @@ export class ChainClient {
   private readonly txTimeout: number;
   private readonly gasLimit: bigint | undefined;
   private readonly retryConfig: Required<RetryConfig>;
+  /** RPC chain + contract code check, done once per client (see ensureWriteTarget) */
+  private writeTargetCheck: Promise<void> | undefined;
+  /** In-flight wallet chain switch, shared by concurrent writes */
+  private pendingSwitch: Promise<void> | undefined;
+  /** Name of the built-in preset this client uses, if it is one (matched by identity; presets are frozen) */
+  private readonly builtinPresetName: string | undefined;
 
   constructor(config: ChainClientConfig) {
     // Resolve chain preset
@@ -92,11 +121,12 @@ export class ChainClient {
       this.preset = config.chain;
     }
 
-    const rpcUrl = config.rpcUrl ?? this.preset.rpcUrl;
-    this.contractAddress = config.contractAddress ?? this.preset.contractAddress;
+    this.builtinPresetName = Object.keys(CHAIN_PRESETS).find((name) => CHAIN_PRESETS[name] === this.preset);
+    const rpcUrls = this.resolveRpcUrls(config);
+    this.contractAddress = checkedContractAddress(config.contractAddress ?? this.preset.contractAddress);
     this.signer = config.signer;
     this.txTimeout = config.txTimeout ?? 120_000;
-    this.gasLimit = config.gasLimit != null ? BigInt(config.gasLimit) : undefined;
+    this.gasLimit = config.gasLimit != null ? checkedGasLimit(config.gasLimit) : undefined;
     this.retryConfig = {
       maxRetries: config.retry?.maxRetries ?? 2,
       baseDelayMs: config.retry?.baseDelayMs ?? 1000,
@@ -108,9 +138,63 @@ export class ChainClient {
       );
     }
 
+    // fallback() moves to the next URL on any error except a revert or a user
+    // rejection (viem's shouldThrow). retryCount 1: one more pass over the list
+    // (with viem's backoff) rides out a burst of 429s; viem's default (3) would
+    // make 12 requests for 3 failing URLs. rank stays off: its default ping is
+    // net_listening, which says nothing about eth_call. Ranking with an eth_call
+    // ping (a cooldown for degraded or hung URLs) is tracked in #104.
     this.publicClient = createPublicClient({
-      transport: http(rpcUrl),
+      transport:
+        rpcUrls.length === 1
+          ? http(rpcUrls[0])
+          : fallback(rpcUrls.map((url) => http(url)), { retryCount: 1 }),
     });
+  }
+
+  /**
+   * Ordered RPC URLs: the primary, then fallbacks.
+   *
+   * - `config.rpcFallbacks`, when given, is used as is.
+   * - A built-in preset (by name, or the exported object itself) brings its
+   *   PRESET_RPC_FALLBACKS; any other preset object, including a spread copy,
+   *   brings its own `rpcFallbacks`, exactly as written.
+   * - An explicit `config.rpcUrl` outside the preset's URL list is treated as a
+   *   private endpoint: no preset fallbacks, so its reads never go to public
+   *   ones. An `rpcUrl` that is one of the preset's URLs keeps the rest.
+   *
+   * Blank entries are dropped. Duplicates are compared ignoring a trailing
+   * slash; the first spelling is passed to viem unchanged.
+   */
+  private resolveRpcUrls(config: ChainClientConfig): string[] {
+    const norm = (url: string) => url.trim().replace(/\/+$/, '');
+    const same = (a: string, b: string) => norm(a) === norm(b);
+
+    const preset = this.preset;
+    // A built-in preset, by name or as the (frozen) object itself, brings its
+    // PRESET_RPC_FALLBACKS; any other preset object brings its own rpcFallbacks.
+    const builtinName = this.builtinPresetName;
+    const presetFallbacks = builtinName ? PRESET_RPC_FALLBACKS[builtinName] ?? [] : preset.rpcFallbacks ?? [];
+    const presetUrls = [preset.rpcUrl, ...presetFallbacks];
+    const primary = config.rpcUrl?.trim() || preset.rpcUrl;
+
+    let fallbacks: readonly string[];
+    if (config.rpcFallbacks) {
+      fallbacks = config.rpcFallbacks;
+    } else if (presetUrls.some((url) => same(url, primary))) {
+      fallbacks = presetUrls; // the primary's own entry is removed as a duplicate below
+    } else {
+      fallbacks = [];
+    }
+
+    const urls: string[] = [];
+    for (const url of [primary, ...fallbacks]) {
+      if (norm(url) && !urls.some((u) => same(u, url))) urls.push(url.trim());
+    }
+    if (urls.length === 0) {
+      throw new ChainConfigurationError(`No RPC URL configured for ${preset.name}: set rpcUrl or the preset's rpcUrl`);
+    }
+    return urls;
   }
 
   // ─── Read Operations ─────────────────────────────────────────
@@ -135,7 +219,7 @@ export class ChainClient {
       return storedHash !== ZERO_BYTES32;
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to verify on-chain: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to verify on-chain: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -191,7 +275,7 @@ export class ChainClient {
         throw error;
       }
       throw new ChainConnectionError(
-        `Failed to get data record: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get data record: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -200,20 +284,20 @@ export class ChainClient {
    * Get all data record hashes owned by a user.
    */
   async getUserDataRecords(user: string): Promise<string[]> {
-    validateAddress(user);
+    const userAddress = normalizeAddress(user);
 
     try {
       const result = await this.publicClient.readContract({
         address: this.contractAddress,
         abi: DATA_PROVENANCE_ABI,
         functionName: 'getUserDataRecords',
-        args: [user as Address],
+        args: [userAddress],
       });
 
       return [...(result as readonly Hex[])];
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get user data records: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get user data records: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -223,20 +307,20 @@ export class ChainClient {
    */
   async hasAddressAccessed(dataHash: string, accessor: string): Promise<boolean> {
     const hash = normalizeHash(dataHash);
-    validateAddress(accessor);
+    const accessorAddress = normalizeAddress(accessor);
 
     try {
       const result = await this.publicClient.readContract({
         address: this.contractAddress,
         abi: DATA_PROVENANCE_ABI,
         functionName: 'hasAddressAccessed',
-        args: [hash, accessor as Address],
+        args: [hash, accessorAddress],
       });
 
       return result;
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to check access: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to check access: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -245,21 +329,21 @@ export class ChainClient {
    * Check if an address is an authorized delegate for an owner.
    */
   async isAuthorizedDelegate(owner: string, delegate: string): Promise<boolean> {
-    validateAddress(owner);
-    validateAddress(delegate);
+    const ownerAddress = normalizeAddress(owner);
+    const delegateAddress = normalizeAddress(delegate);
 
     try {
       const result = await this.publicClient.readContract({
         address: this.contractAddress,
         abi: DATA_PROVENANCE_ABI,
         functionName: 'isAuthorizedDelegate',
-        args: [owner as Address, delegate as Address],
+        args: [ownerAddress, delegateAddress],
       });
 
       return result;
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to check delegate: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to check delegate: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -285,7 +369,7 @@ export class ChainClient {
       }));
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get transformation links: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get transformation links: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -308,7 +392,7 @@ export class ChainClient {
       return [...(result as readonly Hex[])];
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get transformation parents: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get transformation parents: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -330,7 +414,7 @@ export class ChainClient {
       return [...(result as readonly Hex[])];
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get child hashes: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get child hashes: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -339,83 +423,156 @@ export class ChainClient {
    * Traverse the full provenance chain (DAG) from any node.
    * Performs BFS in both directions (ancestors via parents, descendants via children).
    *
+   * Edges: each record carries its child edges in `transformationLinks` and its
+   * parent edges in `parents`, so the DAG can be rebuilt without further RPC calls.
+   * Nodes at `maxDepth` are not expanded and have `parents` undefined. Edges on any
+   * node may point to hashes absent from the result (beyond `maxDepth`, or unregistered).
+   *
+   * Order: BFS order from the start node. This is neither topological nor
+   * chronological; sort by `timestamp` or walk the edges if you need either.
+   *
+   * Fails closed: an RPC error on any node rejects the whole call with
+   * ChainConnectionError rather than returning a lineage silently missing a branch.
+   * An unregistered start hash returns []; a linked hash that reads as
+   * unregistered rejects with DataNotRegisteredError (an inconsistent read).
+   *
    * @param dataHash - Starting hash
-   * @param maxDepth - Maximum traversal depth (default 10, max 50)
+   * @param maxDepth - Maximum traversal depth (default 10; floored and clamped to 1..50; NaN throws ChainValidationError)
    * @returns Array of ChainProvenanceRecord for each node in the DAG
    */
   async getProvenanceChain(dataHash: string, maxDepth = 10): Promise<ChainProvenanceRecord[]> {
-    const effectiveMaxDepth = Math.min(Math.max(maxDepth, 1), 50);
+    return (await this.traverseProvenance(dataHash, maxDepth, false)).records;
+  }
+
+  /**
+   * getProvenanceChain, plus whether the result is the whole DAG (#123).
+   *
+   * `truncated` lists the nodes at `maxDepth` that have a neighbour the
+   * traversal did not visit: a child from their record, or a parent, which is
+   * looked up for each node at `maxDepth` (one extra call per such node). A
+   * node at `maxDepth` with no unvisited neighbour cuts nothing off, so a
+   * lineage exactly `maxDepth` deep is `complete`. If that parent lookup fails,
+   * the node counts as truncated (fails closed). `complete` is true when
+   * `truncated` is empty. Records are the same as from getProvenanceChain (a
+   * node at `maxDepth` keeps `parents` undefined). Other errors are as for
+   * getProvenanceChain.
+   */
+  async getProvenanceChainResult(dataHash: string, maxDepth = 10): Promise<ProvenanceChainResult> {
+    return this.traverseProvenance(dataHash, maxDepth, true);
+  }
+
+  /** The BFS behind getProvenanceChain(Result); `checkFrontier` looks up the parents of nodes at maxDepth */
+  private async traverseProvenance(dataHash: string, maxDepth: number, checkFrontier: boolean): Promise<ProvenanceChainResult> {
+    // Coerce like the clamp always did ('5' -> 5, null -> 0 -> clamped to 1), but reject NaN: it
+    // survives Math.min/max and makes `depth >= NaN` always false, i.e. no limit.
+    const requestedDepth = Number(maxDepth);
+    if (Number.isNaN(requestedDepth)) {
+      throw new ChainValidationError(`maxDepth must not be NaN (got ${String(maxDepth)})`);
+    }
+    const effectiveMaxDepth = Math.min(Math.max(Math.floor(requestedDepth), 1), 50);
     const startHash = normalizeHash(dataHash);
 
-    const visited = new Set<string>();
     const records: ChainProvenanceRecord[] = [];
-    // Queue: [hash, currentDepth]
+    const truncated: string[] = [];
+    // BFS queue of [hash, depth]. Hashes are marked when enqueued (BFS reaches
+    // each at its minimum depth first), so every node is queued once; `head`
+    // replaces O(n) shift().
+    const queued = new Set<string>([startHash.toLowerCase()]);
     const queue: Array<[Hex, number]> = [[startHash, 0]];
 
-    while (queue.length > 0) {
-      const [hash, depth] = queue.shift()!;
-      const hashLower = hash.toLowerCase();
+    for (let head = 0; head < queue.length; head++) {
+      const [hash, depth] = queue[head]!;
 
-      if (visited.has(hashLower)) continue;
-      visited.add(hashLower);
+      // Record and parents are independent: fetch both at once. Children come
+      // from the record (the contract's getChildHashes returns exactly
+      // transformationLinks[].newDataHash), so no third call.
+      const expand = depth < effectiveMaxDepth;
+      const [recordResult, parentsResult] = await Promise.allSettled([
+        this.getDataRecord(hash),
+        expand || checkFrontier ? this.getTransformationParents(hash) : Promise.resolve(undefined),
+      ]);
 
-      let record: ChainProvenanceRecord;
-      try {
-        record = await this.getDataRecord(hash);
-      } catch (error) {
-        if (error instanceof DataNotRegisteredError) continue;
-        throw error;
+      if (recordResult.status === 'rejected') {
+        // Only the start hash may be unregistered. The contract registers every
+        // transformation's new hash, so a linked hash reading as unregistered
+        // means an inconsistent read (e.g. a lagging RPC): fail closed.
+        if (recordResult.reason instanceof DataNotRegisteredError && depth === 0) continue;
+        throw this.traversalError(hash, depth, recordResult.reason);
       }
+      const record = recordResult.value;
       records.push(record);
 
-      if (depth >= effectiveMaxDepth) continue;
-
-      // Forward: child hashes
-      try {
-        const children = await this.getChildHashes(hash);
-        for (const child of children) {
-          if (!visited.has(child.toLowerCase())) {
-            queue.push([child as Hex, depth + 1]);
+      if (!expand) {
+        // At maxDepth: edges not followed, and parents stays undefined. Every
+        // node within maxDepth is already queued by now, so an unqueued
+        // neighbour is one the result is missing. A failed lookup counts as one.
+        if (checkFrontier) {
+          const unvisited = (hashes: readonly string[]) => hashes.some((h) => !queued.has(h.toLowerCase()));
+          if (
+            unvisited(record.transformationLinks.map((link) => link.newDataHash)) ||
+            parentsResult.status === 'rejected' ||
+            unvisited(parentsResult.value ?? [])
+          ) {
+            truncated.push(record.dataHash);
           }
         }
-      } catch {
-        // Ignore errors in traversal — node may not have children
+        continue;
       }
+      if (parentsResult.status === 'rejected') {
+        throw this.traversalError(hash, depth, parentsResult.reason);
+      }
+      // expand is true, so the parents promise was getTransformationParents (string[])
+      const parents = parentsResult.value!;
+      record.parents = parents;
 
-      // Backward: parent hashes
-      try {
-        const parents = await this.getTransformationParents(hash);
-        for (const parent of parents) {
-          if (!visited.has(parent.toLowerCase())) {
-            queue.push([parent as Hex, depth + 1]);
-          }
+      const neighbours = [...record.transformationLinks.map((link) => link.newDataHash), ...parents];
+      for (const next of neighbours) {
+        const key = next.toLowerCase();
+        if (!queued.has(key)) {
+          queued.add(key);
+          queue.push([next as Hex, depth + 1]);
         }
-      } catch {
-        // Ignore errors in traversal — node may not have parents
       }
     }
 
-    return records;
+    return { records, complete: truncated.length === 0, truncated };
+  }
+
+  /**
+   * Fail-closed traversal error naming the node it stopped at. Chain errors
+   * other than connection errors (validation, not-registered) keep their class.
+   */
+  private traversalError(hash: Hex, depth: number, cause: unknown): Error {
+    if (cause instanceof ChainError && !(cause instanceof ChainConnectionError)) return cause;
+    const message = rpcErrorMessage(cause);
+    const error = new ChainConnectionError(`getProvenanceChain failed at ${hash} (depth ${depth}): ${message}`);
+    // Only SDK errors (already URL-redacted) are kept as cause: consoles print
+    // a cause even when it is not enumerable, and a raw viem error carries the
+    // RPC URL (#118)
+    if (cause instanceof ChainError) {
+      Object.defineProperty(error, 'cause', { value: cause, enumerable: false, configurable: true, writable: true });
+    }
+    return error;
   }
 
   /**
    * Get the count of data records owned by a user.
    */
   async getUserDataRecordsCount(user: string): Promise<number> {
-    validateAddress(user);
+    const userAddress = normalizeAddress(user);
 
     try {
       const result = await this.publicClient.readContract({
         address: this.contractAddress,
         abi: DATA_PROVENANCE_ABI,
         functionName: 'getUserDataRecordsCount',
-        args: [user as Address],
+        args: [userAddress],
       });
 
       return Number(result);
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get user data records count: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get user data records count: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -424,27 +581,29 @@ export class ChainClient {
    * Get paginated data record hashes owned by a user.
    */
   async getUserDataRecordsPaginated(user: string, offset: number, limit: number): Promise<string[]> {
-    validateAddress(user);
+    const userAddress = normalizeAddress(user);
+    validateCount(offset, 'offset');
+    validateCount(limit, 'limit');
 
     try {
       const result = await this.publicClient.readContract({
         address: this.contractAddress,
         abi: DATA_PROVENANCE_ABI,
         functionName: 'getUserDataRecordsPaginated',
-        args: [user as Address, BigInt(offset), BigInt(limit)],
+        args: [userAddress, BigInt(offset), BigInt(limit)],
       });
 
       return [...(result as readonly Hex[])];
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get paginated data records: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get paginated data records: ${rpcErrorMessage(error)}`
       );
     }
   }
 
   /**
-   * Detect whether the connected contract supports v2 features (TransformationLinks).
-   * Returns true for v2 contracts, false for v1 (does not throw).
+   * Detect whether the connected contract supports transformation links (getTransformationLinks).
+   * Returns true for contract v2 to v4; false for v1 or if the read fails (does not throw).
    */
   async supportsTransformationLinks(): Promise<boolean> {
     try {
@@ -461,12 +620,25 @@ export class ChainClient {
   }
 
   /**
-   * Check if the RPC connection is healthy.
-   * Returns true if connected, false on error (does not throw).
+   * Check that the RPC can serve contract reads against the configured contract.
+   * Returns true if it can, false on error (does not throw).
+   *
+   * Probes with a real eth_call (getUserDataRecordsCount on the zero address),
+   * the operation every read depends on. In #101, sepolia.base.org answered
+   * eth_chainId and eth_blockNumber while every eth_call returned 503.
+   *
+   * So it also returns false for a wrong or undeployed contract address. With
+   * fallbacks it returns true if any URL can serve the read; to check only the
+   * primary, use a client built with `rpcFallbacks: []`.
    */
   async healthCheck(): Promise<boolean> {
     try {
-      await this.publicClient.getChainId();
+      await this.publicClient.readContract({
+        address: this.contractAddress,
+        abi: DATA_PROVENANCE_ABI,
+        functionName: 'getUserDataRecordsCount',
+        args: [ZERO_ADDRESS],
+      });
       return true;
     } catch {
       return false;
@@ -480,7 +652,7 @@ export class ChainClient {
   async getBalance(): Promise<BalanceInfo> {
     this.requireSigner();
 
-    const address = await this.signer!.getAddress();
+    const address = await this.signerAddress();
 
     try {
       const balanceWei = await this.publicClient.getBalance({ address });
@@ -495,7 +667,7 @@ export class ChainClient {
       };
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get balance: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get balance: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -511,16 +683,19 @@ export class ChainClient {
     this.requireSigner();
     validateDataType(dataType);
 
-    const hash = normalizeHash(dataHash);
-    const normalizedStorageRef = storageRef ? normalizeHash(storageRef) : undefined;
+    const hash = normalizeRegisteredHash(dataHash);
+    const normalizedStorageRef = storageRef ? normalizeStorageRef(storageRef) : undefined;
+    validateStorageRefFor(hash, normalizedStorageRef);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
     await this.checkNotRegistered(hash, dataHash);
 
     const data = encodeRegisterData(hash, dataType, normalizedStorageRef);
-    const owner = await this.signer!.getAddress();
+    const owner = await this.signerAddress();
 
     let receipt: TransactionResult;
     try {
-      receipt = await this.sendAndWait(data);
+      receipt = await this.sendAndWait(data, { event: 'DataRegistered' }, target);
     } catch (error) {
       // Fallback: pre-check may miss due to RPC read lag
       if (this.isAlreadyRegisteredRevert(error)) {
@@ -550,9 +725,11 @@ export class ChainClient {
 
     const hash = normalizeHash(dataHash);
     const data = encodeRecordAccess(hash);
-    const accessor = await this.signer!.getAddress();
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const accessor = await this.signerAddress();
 
-    const receipt = await this.sendAndWait(data);
+    const receipt = await this.sendAndWait(data, { event: 'DataAccessed' }, target);
 
     return {
       ...receipt,
@@ -562,24 +739,37 @@ export class ChainClient {
   }
 
   /**
-   * Anchor a data hash on-chain on behalf of another owner (operator only).
-   * Optionally link a storage reference for bidirectional lookup.
-   * Requires a signer with operator role.
+   * Anchor a data hash on-chain on behalf of another owner (the contract's
+   * registerDataFor). Optionally link a storage reference for bidirectional lookup.
+   * Requires a signer that `actualOwner` has authorized as a delegate
+   * (`setDelegate(signerAddress, true)` sent by the owner); otherwise the
+   * contract reverts 'Not authorized delegate'. The signer cannot be
+   * `actualOwner` itself: use anchor() for that.
    */
   async anchorFor(dataHash: string, dataType: string, actualOwner: string, storageRef?: string): Promise<AnchorResult> {
     this.requireSigner();
     validateDataType(dataType);
-    validateAddress(actualOwner);
+    const ownerAddress = normalizeNonZeroAddress(actualOwner, 'owner');
 
-    const hash = normalizeHash(dataHash);
-    const normalizedStorageRef = storageRef ? normalizeHash(storageRef) : undefined;
+    const hash = normalizeRegisteredHash(dataHash);
+    const normalizedStorageRef = storageRef ? normalizeStorageRef(storageRef) : undefined;
+    validateStorageRefFor(hash, normalizedStorageRef);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    // registerDataFor requires the signer to be a delegate of actualOwner, and
+    // the contract never lets an address delegate to itself (#123)
+    if (await this.isSigner(actualOwner)) {
+      throw new ChainValidationError(
+        `Invalid owner ${actualOwner}: it is the signer's own address, which cannot be its own delegate. Use anchor() instead.`
+      );
+    }
     await this.checkNotRegistered(hash, dataHash);
 
-    const data = encodeRegisterDataFor(hash, dataType, actualOwner as Address, normalizedStorageRef);
+    const data = encodeRegisterDataFor(hash, dataType, ownerAddress, normalizedStorageRef);
 
     let receipt: TransactionResult;
     try {
-      receipt = await this.sendAndWait(data);
+      receipt = await this.sendAndWait(data, { event: 'DataRegistered' }, target);
     } catch (error) {
       if (this.isAlreadyRegisteredRevert(error)) {
         await this.throwAlreadyRegistered(hash, dataHash);
@@ -591,7 +781,8 @@ export class ChainClient {
       ...receipt,
       dataHash: hash,
       dataType,
-      owner: actualOwner as Address,
+      // The address that was sent (normalized; see normalizeAddress)
+      owner: ownerAddress,
     };
     if (normalizedStorageRef) {
       result.storageRef = normalizedStorageRef;
@@ -619,7 +810,7 @@ export class ChainClient {
       return dataHash === ZERO_BYTES32 ? null : (dataHash as string);
     } catch (error) {
       throw new ChainConnectionError(
-        `Failed to get data hash by storage ref: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to get data hash by storage ref: ${rpcErrorMessage(error)}`
       );
     }
   }
@@ -637,36 +828,35 @@ export class ChainClient {
 
     const origHash = normalizeHash(originalHash);
     const nHash = normalizeHash(newHash);
-
-    // Check for duplicate transformation (saves gas)
-    try {
-      const existingLinks = await this.getTransformationLinks(origHash);
-      if (existingLinks.some((link) => link.newDataHash.toLowerCase() === nHash.toLowerCase())) {
-        throw new ChainValidationError(
-          `Transformation from ${originalHash} to ${newHash} is already recorded on-chain`
-        );
-      }
-    } catch (error) {
-      if (error instanceof ChainValidationError) throw error;
-      // Ignore read errors — proceed with the transaction
+    validateDescription(description);
+    if (origHash.toLowerCase() === nHash.toLowerCase()) {
+      throw new ChainValidationError('The new hash must differ from the original hash');
     }
 
-    // Check that the new hash is not already registered (contract will revert otherwise)
-    try {
-      const exists = await this.verifyOnChain(nHash);
-      if (exists) {
-        throw new ChainValidationError(
-          `New hash ${newHash} is already registered on-chain. The contract auto-registers the new hash during transformation — do not anchor it beforehand.`
-        );
-      }
-    } catch (error) {
-      if (error instanceof ChainValidationError) throw error;
-      // Ignore read errors — proceed with the transaction
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+
+    // Pre-checks (independent reads, run together): the transformation is not
+    // already recorded (saves gas), and the new hash is not registered yet
+    // (the contract would revert)
+    const [existingLinks, exists] = await Promise.all([
+      this.getTransformationLinks(origHash),
+      this.verifyOnChain(nHash),
+    ]);
+    if (existingLinks.some((link) => link.newDataHash.toLowerCase() === nHash.toLowerCase())) {
+      throw new ChainValidationError(
+        `Transformation from ${originalHash} to ${newHash} is already recorded on-chain`
+      );
+    }
+    if (exists) {
+      throw new ChainValidationError(
+        `New hash ${newHash} is already registered on-chain. The contract auto-registers the new hash during transformation — do not anchor it beforehand.`
+      );
     }
 
     const data = encodeRecordTransformation(origHash, nHash, description);
 
-    const receipt = await this.sendAndWait(data);
+    const receipt = await this.sendAndWait(data, { event: 'DataTransformed' }, target);
 
     return {
       ...receipt,
@@ -704,33 +894,31 @@ export class ChainClient {
       );
     }
 
-    const normalizedSources = sourceHashes.map((h) => normalizeHash(h));
+    const normalizedSources = sourceHashes.map((h) => normalizeRegisteredHash(h, 'source hash'));
     const normalizedNew = normalizeHash(newHash);
+    validateNoDuplicates(normalizedSources, 'source hash');
+    if (normalizedSources.some((h) => h.toLowerCase() === normalizedNew.toLowerCase())) {
+      throw new ChainValidationError(`The new hash ${newHash} must not be one of the source hashes`);
+    }
+    validateDescription(description);
+    validateDataType(newDataType);
 
     // Check for duplicate merge (saves gas)
-    try {
-      const existingParents = await this.getTransformationParents(normalizedNew);
-      if (existingParents.length > 0) {
-        throw new ChainValidationError(
-          `Hash ${newHash} already has transformation parents recorded on-chain`
-        );
-      }
-    } catch (error) {
-      if (error instanceof ChainValidationError) throw error;
-      // Ignore read errors — proceed with the transaction
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const existingParents = await this.getTransformationParents(normalizedNew);
+    if (existingParents.length > 0) {
+      throw new ChainValidationError(
+        `Hash ${newHash} already has transformation parents recorded on-chain`
+      );
     }
 
     // Check that the new hash is not already registered (contract will revert otherwise)
-    try {
-      const exists = await this.verifyOnChain(normalizedNew);
-      if (exists) {
-        throw new ChainValidationError(
-          `New hash ${newHash} is already registered on-chain. The contract auto-registers the new hash during merge — do not anchor it beforehand.`
-        );
-      }
-    } catch (error) {
-      if (error instanceof ChainValidationError) throw error;
-      // Ignore read errors — proceed with the transaction
+    const exists = await this.verifyOnChain(normalizedNew);
+    if (exists) {
+      throw new ChainValidationError(
+        `New hash ${newHash} is already registered on-chain. The contract auto-registers the new hash during merge — do not anchor it beforehand.`
+      );
     }
 
     const data = encodeRecordMergeTransformation(
@@ -740,7 +928,7 @@ export class ChainClient {
       newDataType,
     );
 
-    const receipt = await this.sendAndWait(data);
+    const receipt = await this.sendAndWait(data, { event: 'DataMerged' }, target);
 
     return {
       ...receipt,
@@ -759,9 +947,12 @@ export class ChainClient {
     this.requireSigner();
 
     const hash = normalizeHash(dataHash);
+    validateStatus(newStatus);
     const data = encodeSetDataStatus(hash, newStatus as number);
 
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'DataStatusChanged' }, target);
 
     return {
       ...receipt,
@@ -776,17 +967,23 @@ export class ChainClient {
    */
   async transferOwnership(dataHash: string, newOwner: string): Promise<TransferResult> {
     this.requireSigner();
-    validateAddress(newOwner);
+    const newOwnerAddress = normalizeNonZeroAddress(newOwner, 'new owner');
 
     const hash = normalizeHash(dataHash);
-    const data = encodeTransferDataOwnership(hash, newOwner as Address);
+    const data = encodeTransferDataOwnership(hash, newOwnerAddress);
 
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    // The contract reverts a transfer to the sender: "Already the owner" (#123)
+    if (await this.isSigner(newOwner)) {
+      throw new ChainValidationError(`Invalid new owner ${newOwner}: it is the signer's own address`);
+    }
+    const receipt = await this.sendAndWait(data, { event: 'DataOwnershipTransferred' }, target);
 
     return {
       ...receipt,
       dataHash: hash,
-      newOwner: newOwner as Address,
+      newOwner: newOwnerAddress,
     };
   }
 
@@ -796,16 +993,53 @@ export class ChainClient {
    */
   async setDelegate(delegate: string, authorized: boolean): Promise<DelegateResult> {
     this.requireSigner();
-    validateAddress(delegate);
+    const delegateAddress = normalizeNonZeroAddress(delegate, 'delegate');
 
-    const data = encodeSetDelegate(delegate as Address, authorized);
+    const data = encodeSetDelegate(delegateAddress, authorized);
 
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    // The contract reverts both authorize and revoke for the sender: "Cannot delegate to self" (#123)
+    if (await this.isSigner(delegate)) {
+      throw new ChainValidationError(`Invalid delegate ${delegate}: it is the signer's own address (you cannot delegate to yourself)`);
+    }
+    const receipt = await this.sendAndWait(data, { event: 'DelegateAuthorized' }, target);
 
     return {
       ...receipt,
-      delegate: delegate as Address,
+      delegate: delegateAddress,
       authorized,
+    };
+  }
+
+  /**
+   * Link a storage reference (e.g. Swarm reference) to a data hash that is
+   * already registered (the contract's setStorageRef). It can be set once: the
+   * contract reverts if the record already has one ('Storage ref already set'),
+   * if the reference is linked to another record ('Storage ref already mapped'),
+   * or if the signer does not own the record ('Not the owner').
+   * Requires a signer (the record's owner).
+   */
+  async setStorageRef(dataHash: string, storageRef: string): Promise<StorageRefResult> {
+    this.requireSigner();
+
+    const hash = normalizeHash(dataHash);
+    const normalizedStorageRef = normalizeStorageRef(storageRef);
+    // The contract reverts on the zero reference: 'Invalid storage ref'
+    if (normalizedStorageRef === ZERO_BYTES32) {
+      throw new ChainValidationError('Invalid storageRef: the zero reference cannot be linked');
+    }
+    validateStorageRefFor(hash, normalizedStorageRef);
+    const data = encodeSetStorageRef(hash, normalizedStorageRef);
+
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'StorageRefLinked' }, target);
+
+    return {
+      ...receipt,
+      dataHash: hash,
+      storageRef: normalizedStorageRef,
     };
   }
 
@@ -818,22 +1052,30 @@ export class ChainClient {
     this.requireSigner();
     this.validateBatchSize(items.length);
 
-    const hashes = items.map((item) => normalizeHash(item.dataHash));
+    const hashes = items.map((item) => normalizeRegisteredHash(item.dataHash));
     const types = items.map((item) => {
       validateDataType(item.dataType);
       return item.dataType;
     });
+    // The contract registers items in order, so a repeat reverts the whole batch
+    validateNoDuplicates(hashes, 'data hash in batch');
 
     const hasAnyStorageRef = items.some((item) => item.storageRef);
     let storageRefs: Hex[] | undefined;
     if (hasAnyStorageRef) {
-      storageRefs = items.map((item) =>
-        item.storageRef ? normalizeHash(item.storageRef) : ZERO_BYTES32
-      );
+      storageRefs = items.map((item, i) => {
+        if (!item.storageRef) return ZERO_BYTES32;
+        const ref = normalizeStorageRef(item.storageRef);
+        validateStorageRefFor(hashes[i]!, ref);
+        return ref;
+      });
+      validateNoDuplicates(storageRefs.filter((ref) => ref !== ZERO_BYTES32), 'storageRef in batch');
     }
 
     const data = encodeBatchRegisterData(hashes, types, storageRefs);
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'DataRegistered', count: items.length }, target);
 
     return {
       ...receipt,
@@ -851,7 +1093,9 @@ export class ChainClient {
 
     const hashes = dataHashes.map((h) => normalizeHash(h));
     const data = encodeBatchRecordAccess(hashes);
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'DataAccessed', count: dataHashes.length }, target);
 
     return {
       ...receipt,
@@ -870,9 +1114,24 @@ export class ChainClient {
     this.validateBatchSize(items.length);
 
     const hashes = items.map((item) => normalizeHash(item.dataHash));
+    items.forEach((item) => validateStatus(item.status));
+    // The contract applies the items in order; a hash given again with the status
+    // its previous entry already set reverts 'Status unchanged' (#123)
+    const lastStatus = new Map<string, DataStatus>();
+    items.forEach((item, i) => {
+      const key = hashes[i]!.toLowerCase();
+      if (lastStatus.get(key) === item.status) {
+        throw new ChainValidationError(
+          `Item ${i}: ${item.dataHash} repeats the status ${item.status} set by its previous entry in this batch (the contract reverts 'Status unchanged')`
+        );
+      }
+      lastStatus.set(key, item.status);
+    });
     const statuses = items.map((item) => item.status as number);
     const data = encodeBatchSetDataStatus(hashes, statuses);
-    const receipt = await this.sendAndWait(data);
+    // After local validation, before any network call (#115/#116)
+    const target = await this.ensureWriteTarget();
+    const receipt = await this.sendAndWait(data, { event: 'DataStatusChanged', count: items.length }, target);
 
     return {
       ...receipt,
@@ -915,12 +1174,39 @@ export class ChainClient {
         record.owner,
         record.timestamp,
         record.dataType,
+        await this.isSigner(record.owner),
       );
     } catch (error) {
-      if (error instanceof DataAlreadyRegisteredError) {
-        throw error;
-      }
-      // DataNotRegisteredError means the hash is free — proceed
+      // Only "not registered" means the hash is free. Any other failure (RPC
+      // down, wrong contract) is surfaced instead of anchoring blind (#116).
+      if (error instanceof DataNotRegisteredError) return;
+      throw error;
+    }
+  }
+
+  /**
+   * The signer's address. A custom signer's failure is a ChainConnectionError
+   * with the URL-redacted message and no `cause`, as for the signer's
+   * getChainId(): a raw signer error can carry the RPC URL and its key, and
+   * consoles print a cause even when it is not enumerable (#118). An SDK error
+   * from the signer (already redacted) passes through unchanged (#202).
+   */
+  private async signerAddress(): Promise<Address> {
+    try {
+      return await this.signer!.getAddress();
+    } catch (error) {
+      if (error instanceof ProvenanceError) throw error;
+      throw new ChainConnectionError(`Could not get the signer's address: ${rpcErrorMessage(error)}`);
+    }
+  }
+
+  /** Whether `owner` is the signer's address (case-insensitive); undefined if that cannot be told */
+  private async isSigner(owner: string): Promise<boolean | undefined> {
+    if (!owner || !this.signer) return undefined;
+    try {
+      return (await this.signer.getAddress()).toLowerCase() === owner.toLowerCase();
+    } catch {
+      return undefined;
     }
   }
 
@@ -939,6 +1225,7 @@ export class ChainClient {
         record.owner,
         record.timestamp,
         record.dataType,
+        await this.isSigner(record.owner),
       );
     } catch (error) {
       if (error instanceof DataAlreadyRegisteredError) {
@@ -969,27 +1256,133 @@ export class ChainClient {
 
     // Extract the first meaningful section before viem's verbose details
     const match = raw.match(/^(.*?)(?:\n\n|\nContract Call:|\nRequest Arguments:|\nDocs:)/s);
-    const cleaned = match ? match[1]!.trim() : raw;
+    const cleaned = sanitizeErrorText(match ? match[1]!.trim() : raw);
     if (cleaned.length > 200) {
       return cleaned.slice(0, 197) + '...';
     }
     return cleaned;
   }
 
-  private isTransientError(error: unknown): boolean {
-    let msg: string;
-    if (error instanceof Error) {
-      msg = error.message;
-    } else if (typeof error === 'object' && error !== null && 'message' in error) {
-      msg = String((error as Record<string, unknown>)['message']);
-    } else {
-      msg = String(error);
+  private errorText(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    if (typeof error === 'object' && error !== null && 'message' in error) {
+      return String((error as Record<string, unknown>)['message']);
     }
-    return /nonce too (low|high)|replacement underpriced/i.test(msg);
+    return String(error);
+  }
+
+  /**
+   * Errors worth sending again: the node refused the nonce. Not "replacement
+   * underpriced" (#123): a transaction with that nonce is already pending,
+   * possibly this client's own earlier write, so a resend could write twice.
+   */
+  private isTransientError(error: unknown): boolean {
+    return /nonce too (low|high)/i.test(this.errorText(error));
+  }
+
+  /**
+   * Why a send error does not mean "nothing was sent" (#123), or undefined.
+   * Both cases mean a transaction is in the node's mempool and may confirm.
+   */
+  private pendingSendNote(error: unknown): string | undefined {
+    const text = this.errorText(error);
+    if (/replacement (transaction )?underpriced/i.test(text)) {
+      return 'a transaction with this nonce is already pending. It may still confirm: check the signer\'s pending transactions; do not resend';
+    }
+    if (isAlreadyKnown(error)) {
+      return 'the node already has this transaction (already known). It may still confirm: check the signer\'s pending transactions; do not resend';
+    }
+    return undefined;
   }
 
   private delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Chain details a wallet may add (4902), only for built-in presets: their
+   * URLs are public. A custom preset's RPC URL may embed an API key, which must
+   * not end up in the user's wallet; the user adds such a chain themselves.
+   */
+  private addableChain(): { name: string; rpcUrls: string[]; explorerUrl: string } | undefined {
+    const builtinName = this.builtinPresetName;
+    if (!builtinName) return undefined;
+    return {
+      name: this.preset.name,
+      rpcUrls: [this.preset.rpcUrl, ...(PRESET_RPC_FALLBACKS[builtinName] ?? [])],
+      explorerUrl: this.preset.explorerUrl,
+    };
+  }
+
+  /**
+   * Refuse to write anywhere but the configured chain and contract (#115, #116):
+   * the RPC and the signer must both be on the preset's chain (an EIP-1193
+   * wallet is asked to switch), and the contract address must hold code.
+   * Returns the token sendAndWait requires.
+   */
+  private async ensureWriteTarget(): Promise<CheckedWriteTarget> {
+    const expected = this.preset.chainId;
+    const check = (this.writeTargetCheck ??= (async () => {
+      let rpcChainId: number;
+      let code: Hex | undefined;
+      try {
+        [rpcChainId, code] = await Promise.all([
+          this.publicClient.getChainId(),
+          this.publicClient.getBytecode({ address: this.contractAddress }),
+        ]);
+      } catch (error) {
+        throw new ChainConnectionError(`Could not check the chain before writing: ${rpcErrorMessage(error)}`);
+      }
+      if (rpcChainId !== expected) {
+        throw new ChainConfigurationError(
+          `The RPC is on chain ${rpcChainId}, but the ${this.preset.name} preset is chain ${expected}`
+        );
+      }
+      if (!code || code === '0x') {
+        throw new ChainConfigurationError(
+          `No contract code at ${this.contractAddress} on ${this.preset.name}: wrong contract address or chain`
+        );
+      }
+    })());
+    try {
+      await check;
+    } catch (error) {
+      // Check again next time, unless a newer check already replaced this one
+      if (this.writeTargetCheck === check) this.writeTargetCheck = undefined;
+      throw error;
+    }
+
+    // The signer is checked on every write: a wallet can change network at any time
+    const signer = this.signer!;
+    const signerChain = async (): Promise<number> => {
+      try {
+        return await signer.getChainId();
+      } catch (error) {
+        // Could not ask (RPC or wallet unreachable): a connection problem, not a wrong chain
+        throw new ChainConnectionError(`Could not get the signer's chain: ${rpcErrorMessage(error)}`);
+      }
+    };
+    let signerChainId = await signerChain();
+    if (signerChainId !== expected && signer.switchChain) {
+      // One switch request at a time: wallets reject a second while one is pending
+      this.pendingSwitch ??= signer.switchChain(expected, this.addableChain()).finally(() => {
+        this.pendingSwitch = undefined;
+      });
+      try {
+        await this.pendingSwitch;
+      } catch (error) {
+        throw new ChainConfigurationError(
+          `The signer is not on chain ${expected} (${this.preset.name}) and did not switch: ${rpcErrorMessage(error)}`
+        );
+      }
+      signerChainId = await signerChain();
+    }
+    if (signerChainId !== expected) {
+      throw new ChainConfigurationError(
+        `The signer is on chain ${signerChainId}, but the ${this.preset.name} preset is chain ${expected}`
+      );
+    }
+    return CHECKED;
   }
 
   private async sendWithRetry(data: Hex): Promise<Hex> {
@@ -998,6 +1391,9 @@ export class ChainClient {
         return await this.signer!.sendTransaction({
           to: this.contractAddress,
           data,
+          // Wallets that honour it refuse to sign on another chain (closes the
+          // gap between the chain check and the send)
+          chainId: this.preset.chainId,
           ...(this.gasLimit ? { gas: this.gasLimit } : {}),
         });
       } catch (error) {
@@ -1006,8 +1402,9 @@ export class ChainClient {
           continue;
         }
         const originalError = error instanceof Error ? error : undefined;
+        const pending = this.pendingSendNote(error);
         throw new ChainTransactionError(
-          `Transaction failed: ${this.cleanTransactionError(error)}`,
+          pending ? `Transaction not confirmed: ${pending}` : `Transaction failed: ${this.cleanTransactionError(error)}`,
           undefined,
           originalError,
         );
@@ -1017,33 +1414,119 @@ export class ChainClient {
     throw new ChainTransactionError('Transaction failed after retries');
   }
 
-  private async sendAndWait(data: Hex): Promise<TransactionResult> {
+  /** `target` can only come from ensureWriteTarget(): a write cannot skip the chain check. */
+  private async sendAndWait(data: Hex, expected: ExpectedEvent, target: CheckedWriteTarget): Promise<TransactionResult> {
+    void target;
     const txHash = await this.sendWithRetry(data);
+    return this.waitForTransaction(txHash, expected);
+  }
 
+  /**
+   * Wait for a sent transaction and confirm it did what was asked: it did not
+   * revert and the contract emitted the expected event(s). Use it to resume
+   * after a ReceiptTimeoutError (`error.txHash`).
+   *
+   * @throws ReceiptTimeoutError if the receipt does not arrive (it may still confirm)
+   * @throws ChainTransactionError if it reverted or the expected event is missing
+   */
+  async waitForTransaction(
+    txHash: Hex,
+    expected?: ExpectedEvent & { timeout?: number }
+  ): Promise<TransactionResult> {
+    let receipt: Awaited<ReturnType<PublicClient['waitForTransactionReceipt']>>;
+    let replacement: { reason: string; hash: Hex } | undefined;
     try {
-      const receipt = await this.publicClient.waitForTransactionReceipt({
+      receipt = await this.publicClient.waitForTransactionReceipt({
         hash: txHash,
-        timeout: this.txTimeout,
+        timeout: expected?.timeout ?? this.txTimeout,
         pollingInterval: 2_000,
+        // The user may speed up or cancel the tx in the wallet: follow the replacement
+        onReplaced: (r) => {
+          replacement = { reason: r.reason, hash: r.transaction.hash };
+        },
       });
-
-      if (receipt.status === 'reverted') {
-        throw new ChainTransactionError('Transaction reverted', txHash);
-      }
-
-      return {
-        txHash,
-        blockNumber: Number(receipt.blockNumber),
-        gasUsed: receipt.gasUsed,
-        explorerUrl: this.getExplorerUrl(txHash),
-      };
     } catch (error) {
-      if (error instanceof ChainTransactionError) {
-        throw error;
-      }
-      throw new ChainConnectionError(
-        `Failed waiting for receipt: ${error instanceof Error ? error.message : String(error)}`
+      const explorerUrl = this.getExplorerUrl(txHash);
+      const resumeWith = expected ? { event: expected.event, ...(expected.count ? { count: expected.count } : {}) } : undefined;
+      throw new ReceiptTimeoutError(
+        `Transaction ${txHash} was sent but its receipt could not be obtained (${rpcErrorMessage(error)}). ` +
+          'It may still confirm: call waitForTransaction(error.txHash, error.expected) instead of sending again.',
+        txHash,
+        explorerUrl,
+        resumeWith,
       );
     }
+
+    // The hash that actually landed (a speed-up replaces it)
+    const finalHash = (receipt.transactionHash ?? replacement?.hash ?? txHash);
+    if (replacement?.reason === 'cancelled' || replacement?.reason === 'replaced') {
+      // 'replaced': same nonce, different call; its events say nothing about this write
+      throw new ChainTransactionError(
+        `Transaction ${txHash} was ${replacement.reason} in the wallet (by ${finalHash}); the write did not happen as sent`,
+        finalHash,
+      );
+    }
+    if (receipt.status === 'reverted') {
+      throw new ChainTransactionError('Transaction reverted', finalHash);
+    }
+
+    if (expected?.event) {
+      // "Did not revert" is not success: a call to an address without the
+      // contract also succeeds. Require the contract's own event (#116).
+      const emitted = receipt.logs.filter((log) => {
+        if (log.address.toLowerCase() !== this.contractAddress.toLowerCase()) return false;
+        try {
+          return decodeEventLog({ abi: DATA_PROVENANCE_ABI, data: log.data, topics: log.topics }).eventName === expected.event;
+        } catch {
+          return false;
+        }
+      }).length;
+      const needed = expected.count ?? 1;
+      if (emitted < needed) {
+        throw new ChainTransactionError(
+          `Transaction ${finalHash} succeeded but the contract emitted ${emitted} of ${needed} expected ${expected.event} event(s): nothing may have been recorded`,
+          finalHash,
+        );
+      }
+    }
+
+    return {
+      txHash: finalHash,
+      blockNumber: Number(receipt.blockNumber),
+      gasUsed: receipt.gasUsed,
+      explorerUrl: this.getExplorerUrl(finalHash),
+    };
+  }
+}
+
+/** The event a write must emit to count as done (see waitForTransaction) */
+export interface ExpectedEvent {
+  event: string;
+  /** How many (batch writes emit one per item; default 1) */
+  count?: number;
+}
+
+/** Proof, at the type level, that a write ran ensureWriteTarget() (see sendAndWait) */
+declare const checkedWriteTarget: unique symbol;
+type CheckedWriteTarget = { readonly [checkedWriteTarget]: true };
+const CHECKED = {} as CheckedWriteTarget;
+
+/** A gas limit must be a positive integer (number or bigint) */
+function checkedGasLimit(gasLimit: bigint | number): bigint {
+  const valid = typeof gasLimit === 'bigint' ? gasLimit > 0n : Number.isSafeInteger(gasLimit) && gasLimit > 0;
+  if (!valid) {
+    throw new ChainConfigurationError(`Invalid gasLimit ${String(gasLimit)}: expected a positive integer`);
+  }
+  return BigInt(gasLimit);
+}
+
+/** The configured contract address, in the form viem accepts (see normalizeAddress) */
+function checkedContractAddress(address: string): Address {
+  try {
+    return normalizeAddress(address);
+  } catch (error) {
+    throw new ChainConfigurationError(
+      `Invalid contract address ${JSON.stringify(address)}: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }

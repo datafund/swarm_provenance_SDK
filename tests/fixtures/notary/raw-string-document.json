@@ -1,0 +1,18 @@
+{
+  "data": "plain text, not base64: \u00e9 \u65e5\u672c \ud83d\ude00",
+  "content_hash": "18606691709885b5a6d0a5fc45655f8766830cd727e280e5a2407cbb960ad791",
+  "stamp_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "signatures": [
+    {
+      "type": "notary",
+      "signer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "timestamp": "2026-10-05T12:00:00+00:00",
+      "data_hash": "18606691709885b5a6d0a5fc45655f8766830cd727e280e5a2407cbb960ad791",
+      "signature": "aa938ef3884cf1ef79fefe0cbe67340e86f946769908e9407886100ad8b72d2b059e6fd02e915264572c1a6dc5b243753db278c9db1a1edc3a2c576a649a0da21b",
+      "hashed_fields": [
+        "data"
+      ],
+      "signed_message_format": "{data_hash}|{timestamp}"
+    }
+  ]
+}

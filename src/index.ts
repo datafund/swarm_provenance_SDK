@@ -6,21 +6,30 @@ export type {
   ProvenanceClientConfig,
   PaymentWallet,
   X402PaymentConfig,
+  PaymentRequest,
+  PaymentReceipt,
   PaymentMode,
   GatewayRetryConfig,
   UploadOptions,
   DownloadOptions,
+  SignatureCheck,
+  SignatureVerification,
   UploadResult,
   DownloadResult,
   DocumentMetadata,
   DocumentUploadResult,
   DocumentDownloadResult,
+  RecordFormat,
   ProvenanceMetadata,
   NotarySignature,
   SignedDocument,
   NotaryInfo,
   PoolStatus,
   AcquiredStamp,
+  PricingOptions,
+  Pricing,
+  PriceQuote,
+  OwnerSigner,
 } from './types.js';
 
 // Errors
@@ -32,7 +41,10 @@ export {
   VerificationError,
   PaymentError,
   PaymentConfigurationError,
+  PaymentRefusedError,
+  type PaymentAttempt,
   PaymentRateLimitError,
+  PaymentOutcomeError,
 } from './errors.js';
 
 // Utilities (for advanced use)
@@ -50,7 +62,12 @@ export {
   verifySignature,
   verifyAllSignatures,
   verifyDataHash,
+  recoverSigner,
+  computeNotaryDataHash,
+  NOTARY_MESSAGE_FORMAT,
 } from './notary.js';
+
+export { canonicalizeJsonText, canonicalizeJsonValue } from './canonical-json.js';
 
 export {
   sha256Hex,
@@ -58,4 +75,5 @@ export {
   bytesToBase64,
   base64ToBytes,
   isValidSwarmReference,
+  ownerProofMessage,
 } from './utils.js';

@@ -1,3 +1,5 @@
+// Node entry of @datafund/swarm-provenance/chain. Keep in step with browser.ts,
+// which exports the same minus fromPrivateKey (tests/unit/build/browser-entry.test.ts)
 // Main client
 export { ChainClient } from './client.js';
 
@@ -14,6 +16,7 @@ export type {
   ChainPreset,
   ChainProvenanceRecord,
   ChainTransformation,
+  ProvenanceChainResult,
   RetryConfig,
   TransformationLink,
   TransactionResult,
@@ -24,6 +27,7 @@ export type {
   StatusResult,
   TransferResult,
   DelegateResult,
+  StorageRefResult,
   BatchResult,
 } from './types.js';
 
@@ -39,10 +43,14 @@ export {
   DataAlreadyRegisteredError,
   DataNotRegisteredError,
   SignerRequiredError,
+  ReceiptTimeoutError,
+  rpcErrorMessage,
 } from './errors.js';
 
+export type { ExpectedEvent } from './client.js';
+
 // Constants
-export { BASE_SEPOLIA, BASE_MAINNET, CHAIN_PRESETS } from './constants.js';
+export { BASE_SEPOLIA, BASE_MAINNET, CHAIN_PRESETS, PRESET_RPC_FALLBACKS } from './constants.js';
 
 // Validation utilities
 export { normalizeHash } from './validation.js';

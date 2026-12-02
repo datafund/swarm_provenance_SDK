@@ -149,7 +149,7 @@ pnpm test         # Run e2e tests
 - **Node.js** 18+ and **pnpm**
 - **MetaMask** (or compatible wallet) for chain features
 - Wallet must be connected to **Base Sepolia** testnet
-- Get testnet ETH from [Base Sepolia Faucet](https://www.coinbase.com/faucets/base-ethereum-goerli-faucet)
+- Get testnet ETH from a Base Sepolia faucet (list: [Base docs, Get Funds](https://docs.base.org/get-started/get-funds))
 
 ## Layout
 

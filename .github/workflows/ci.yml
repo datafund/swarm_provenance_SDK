@@ -1,12 +1,67 @@
 name: CI
 
 on:
+  # A push to main runs this workflow through publish.yml (workflow_call),
+  # so it is not listed here. This runs the matrix once per push to main.
   push:
-    branches: [main, development]
+    branches: [development]
   pull_request:
     branches: [main, development]
+  # publish.yml calls this workflow and publishes only if it passes.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
+  # Lints all workflow files, including their run scripts (through shellcheck).
+  # Fails on any finding. actionlint and shellcheck run as pinned,
+  # checksum-verified release binaries, as gitleaks does in secret-scan.yml.
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      # sha256 of actionlint_1.7.12_linux_amd64.tar.gz, from the release's checksums file
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      SHELLCHECK_VERSION: 0.11.0
+      # sha256 of shellcheck-v0.11.0.linux.x86_64.tar.gz. The release has no
+      # checksums file; this is the asset digest GitHub lists for the release.
+      SHELLCHECK_SHA256: b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint and shellcheck
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
+          tarball="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${tarball}"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" --version
+
+      - name: Lint workflows
+        run: |
+          set -euo pipefail
+          # actionlint skips the run-script checks if it cannot find shellcheck,
+          # so pass the pinned binary and fail if it is not there.
+          shellcheck="$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          if [ ! -x "$shellcheck" ]; then
+            echo "::error::shellcheck not found at $shellcheck"
+            exit 1
+          fi
+          "$RUNNER_TEMP/actionlint" -color -shellcheck="$shellcheck"
+
   test:
     runs-on: ubuntu-latest
 
@@ -27,7 +82,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Type check
         run: pnpm typecheck
@@ -49,3 +104,54 @@ jobs:
           test -f dist/chain/index.js
           test -f dist/chain/index.cjs
           test -f dist/chain/index.d.ts
+          test -f dist/chain/browser.js
+          test -f dist/chain/browser.cjs
+          test -f dist/chain/browser.d.ts
+          test -f dist/chain/browser.d.cts
+          # The browser build has no fromPrivateKey, in code or types (#123)
+          for f in browser.js browser.cjs browser.d.ts browser.d.cts; do
+            if grep -q fromPrivateKey "dist/chain/$f"; then echo "dist/chain/$f mentions fromPrivateKey"; exit 1; fi
+          done
+          # The viem guard (#99) is applied to both CJS chain entries (#123)
+          grep -qF "npm install viem" dist/chain/index.cjs
+          grep -qF "npm install viem" dist/chain/browser.cjs
+          # Chain errors are instanceof the main entry's ProvenanceError, ESM and CJS (#205)
+          node scripts/verify-dist-instanceof.mjs
+
+      - name: Payment policy across the tested @x402 range
+        run: |
+          # The lockfile pins @x402 2.5.0 (lower bound). 2.23.0 is the first with the
+          # default $1 spend cap the policy must override (#110); 2.32.0 is the upper
+          # bound (#208, #214). Keep in sync with peerDependencies:
+          # tests/unit/x402-range.test.ts checks it.
+          for v in 2.23.0 2.28.0 2.29.0 2.30.0 2.31.0 2.32.0; do
+            pnpm add -D @x402/fetch@$v @x402/evm@$v
+            pnpm vitest run tests/unit/x402-policy.test.ts tests/unit/payment.test.ts tests/unit/idempotency.test.ts tests/unit/payment-receipt.test.ts
+          done
+          git checkout -- package.json pnpm-lock.yaml
+          pnpm install --frozen-lockfile
+
+      - name: Verify viem guard (CJS chain entry, #99)
+        run: |
+          # viem present: the CJS chain entry loads
+          node -e "if (typeof require('./dist/chain/index.cjs').ChainClient !== 'function') process.exit(1)"
+          # viem absent (dist copied outside node_modules' reach): actionable message
+          mkdir -p "$RUNNER_TEMP/noviem" && cp -r dist "$RUNNER_TEMP/noviem/"
+          for entry in index browser; do
+            node -e "try { require(process.argv[1]); console.error('expected a throw'); process.exit(1) } catch (e) { if (!e.message.includes('npm install viem')) { console.error(e.message); process.exit(1) } }" "$RUNNER_TEMP/noviem/dist/chain/$entry.cjs"
+          done
+          # bundled with viem inlined: loads with no node_modules at runtime, and a
+          # chain error is still instanceof the main entry's ProvenanceError (#205)
+          cat > "$RUNNER_TEMP/entry.cjs" <<EOF
+          const { ProvenanceError, StampError } = require('$GITHUB_WORKSPACE/dist/index.cjs');
+          const { ChainClient } = require('$GITHUB_WORKSPACE/dist/chain/index.cjs');
+          try { new ChainClient({ chain: 'nope' }); } catch (e) {
+            if (e instanceof ProvenanceError && !(e instanceof StampError)) process.exit(0);
+          }
+          console.error('bundled: chain error is not instanceof ProvenanceError');
+          process.exit(1);
+          EOF
+          mkdir -p "$RUNNER_TEMP/bundle"
+          # esbuild is not a direct devDependency; use the copy tsup depends on
+          node -e "const esbuild = require(require.resolve('esbuild', { paths: [require.resolve('tsup')] })); esbuild.buildSync({ entryPoints: [process.argv[1]], bundle: true, platform: 'node', outfile: process.argv[2], logLevel: 'error' })" "$RUNNER_TEMP/entry.cjs" "$RUNNER_TEMP/bundle/out.cjs"
+          (cd "$RUNNER_TEMP/bundle" && node out.cjs)

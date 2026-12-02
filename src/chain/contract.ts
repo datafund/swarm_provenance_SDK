@@ -182,6 +182,14 @@ export function encodeSetDelegate(delegate: Address, authorized: boolean): Hex {
   });
 }
 
+export function encodeSetStorageRef(dataHash: Hex, storageRef: Hex): Hex {
+  return encodeFunctionData({
+    abi: DATA_PROVENANCE_ABI,
+    functionName: 'setStorageRef',
+    args: [dataHash, storageRef],
+  });
+}
+
 export function encodeTransferDataOwnership(dataHash: Hex, newOwner: Address): Hex {
   return encodeFunctionData({
     abi: DATA_PROVENANCE_ABI,

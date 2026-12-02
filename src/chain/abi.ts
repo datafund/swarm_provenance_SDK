@@ -1,7 +1,12 @@
 /**
  * DataProvenance smart contract ABI
- * Source: swarm_provenance_CLI/swarm_provenance_uploader/chain/abi/DataProvenance.json
- * Contract: Base Sepolia 0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a
+ * Source: the contract's published ABI, ConsentsBasedDataProvenance
+ * dist/abis/DataProvenance.json at commit 66e96f4, kept as
+ * tests/fixtures/chain/DataProvenance.json and checked by tests/unit/chain/abi.test.ts.
+ * The CLI's bundled ABI has the same function and event signatures; it differs only
+ * in internalType spellings (uint8 vs enum DataProvenance.DataStatus) and the order
+ * of the two registerData overloads.
+ * Contract: Base Sepolia 0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322 (v4)
  */
 export const DATA_PROVENANCE_ABI = [
   {
@@ -490,6 +495,23 @@ export const DATA_PROVENANCE_ABI = [
     name: 'setDelegate',
     outputs: [],
     stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [
+      { internalType: 'bytes32', name: '_dataHash', type: 'bytes32' },
+      { internalType: 'bytes32', name: '_storageRef', type: 'bytes32' },
+    ],
+    name: 'setStorageRef',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [{ internalType: 'bytes32', name: '', type: 'bytes32' }],
+    name: 'storageRefToDataHash',
+    outputs: [{ internalType: 'bytes32', name: '', type: 'bytes32' }],
+    stateMutability: 'view',
     type: 'function',
   },
   {

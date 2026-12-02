@@ -30,3 +30,10 @@ pnpm-debug.log*
 # Temporary
 tmp/
 temp/
+
+# Local per-developer settings (may contain credentials)
+.claude/settings.local.json
+.claude/*.local.json
+CLAUDE.local.md
+.env.*
+!.env.example
