@@ -338,6 +338,21 @@ describe('publish.yml: triggers and permissions (#250)', () => {
   });
 });
 
+describe('ci.yml and secret-scan.yml: run for pushes to main and development (#250)', () => {
+  // publish.yml no longer runs on a push to main, so these two workflows must
+  // run for it themselves.
+  for (const file of ['ci.yml', 'secret-scan.yml']) {
+    it(file, () => {
+      const text = readFileSync(`${root}.github/workflows/${file}`, 'utf8');
+      const on = topLevelBlock(text, 'on');
+      const push = on.indexOf('  push:');
+      expect(push, file).toBeGreaterThan(0);
+      expect(on[push + 1], file).toBe('    branches: [main, development]');
+      expect(on, file).toContain('  workflow_call:');
+    });
+  }
+});
+
 describe('publish.yml: the publish job (#250)', () => {
   const header = jobHeader(PUBLISH_YML, 'publish');
 

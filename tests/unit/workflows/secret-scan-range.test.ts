@@ -141,10 +141,15 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
   // Each entry is one commit on main: `leak` adds the marker, `tag` tags the
   // commit. The last commit gets v1.2.3. With `offMain`, the last commit is
   // pushed only as the tag, not to main.
+  // `files` adds files to the commit, for example a .gitleaksignore.
   interface Commit {
     leak?: boolean;
     tag?: string;
+    files?: Record<string, string>;
   }
+
+  // A rules file that contains this token allowlists the marker in the stub.
+  const ALLOW = 'ALLOW_THE_DUMMY';
 
   const runTagScan = (commits: Commit[], offMain = false) => {
     const dir = mkdtempSync(join(tmpdir(), 'secret-scan-tag-'));
@@ -158,13 +163,13 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
     git(work, 'remote', 'add', 'origin', origin);
     commits.forEach((c, n) => {
       if (offMain && n === commits.length - 1) git(work, 'push', '-q', 'origin', 'main');
-      if (c.leak) {
-        writeFileSync(join(work, `leak${n}.txt`), `${MARKER}\n`);
-        git(work, 'add', `leak${n}.txt`);
-        git(work, 'commit', '-q', '-m', `C${n}`);
-      } else {
-        git(work, 'commit', '-q', '--allow-empty', '-m', `C${n}`);
+      const files: Record<string, string> = { ...(c.files ?? {}) };
+      if (c.leak) files[`leak${n}.txt`] = `${MARKER}\n`;
+      for (const [name, text] of Object.entries(files)) {
+        writeFileSync(join(work, name), text);
+        git(work, 'add', name);
       }
+      git(work, 'commit', '-q', '--allow-empty', '-m', `C${n}`);
       if (c.tag) git(work, 'tag', c.tag);
     });
     if (!offMain) git(work, 'push', '-q', 'origin', 'main');
@@ -178,12 +183,22 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
 
     const runnerTemp = join(dir, 'runner');
     git(dir, 'init', '-q', runnerTemp);
+    // gitleaks stub: exit 1 when the range contains the marker, unless the
+    // rules files it was given (--config, --gitleaks-ignore-path) contain ALLOW.
     writeFileSync(
       join(runnerTemp, 'gitleaks'),
       [
         '#!/usr/bin/env bash',
-        'for a in "$@"; do case "$a" in --log-opts=*) opts="${a#--log-opts=}";; esac; done',
-        `if git log -p $opts | grep -q ${MARKER}; then echo "stub: marker found"; exit 1; fi`,
+        'prev=""; rules=()',
+        'for a in "$@"; do',
+        '  case "$a" in --log-opts=*) opts="${a#--log-opts=}";; esac',
+        '  case "$prev" in --config|--gitleaks-ignore-path) rules+=("$a");; esac',
+        '  prev="$a"',
+        'done',
+        `if git log -p $opts | grep -q ${MARKER}; then`,
+        `  if grep -q ${ALLOW} "\${rules[@]}"; then echo "stub: marker allowed by the rules"; exit 0; fi`,
+        '  echo "stub: marker found"; exit 1',
+        'fi',
         'echo "stub: no marker"',
       ].join('\n')
     );
@@ -250,6 +265,42 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
     expect(leak.log).toContain('Scanning 3 commit(s)');
     expect(leak.log).toContain('stub: marker found');
     expect(leak.status).toBe(1);
+  });
+
+  it('uses the rules of the previous release tag (control: they can allow the marker)', () => {
+    const r = runTagScan([
+      { files: { '.gitleaksignore': `${ALLOW}\n` } },
+      { tag: 'v1.2.2' },
+      { leak: true },
+    ]);
+    expect(r.log).toContain('Rules from v1.2.2: .gitleaksignore');
+    expect(r.log).toContain('stub: marker allowed by the rules');
+    expect(r.status).toBe(0);
+  });
+
+  it('does not take the rules from the tagged commit', () => {
+    for (const file of ['.gitleaksignore', '.gitleaks.toml']) {
+      const r = runTagScan([
+        {},
+        { tag: 'v1.2.2' },
+        { leak: true, files: { [file]: `${ALLOW}\n` } },
+      ]);
+      expect(r.log, file).toContain("Rules: built-in rules, no baseline (none found at 'v1.2.2')");
+      expect(r.log, file).toContain('stub: marker found');
+      expect(r.status, file).toBe(1);
+    }
+  });
+
+  it('uses the built-in rules with no baseline for the first release tag', () => {
+    for (const file of ['.gitleaksignore', '.gitleaks.toml']) {
+      const r = runTagScan([{}, { leak: true, files: { [file]: `${ALLOW}\n` } }]);
+      expect(r.log, file).toContain('No previous release tag');
+      expect(r.log, file).toContain(
+        "Rules: built-in rules, no baseline (none found at 'no trusted ref')"
+      );
+      expect(r.log, file).toContain('stub: marker found');
+      expect(r.status, file).toBe(1);
+    }
   });
 
   it('scans the commits of a tag that is not on main', () => {

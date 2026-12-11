@@ -16,7 +16,7 @@ Merging to `main` does not publish anything.
 
    ```bash
    git fetch --tags
-   git log --oneline "$(git describe --tags --abbrev=0 origin/main)"..origin/development
+   git log --oneline "$(git describe --tags --abbrev=0 --match 'v*.*.*' origin/main)"..origin/development
    ```
 
 2. **Set the version on `development`.** In a pull request into `development`:
@@ -93,7 +93,11 @@ Before the `publish` job can start:
 - `secret-scan`: the gitleaks scan from `secret-scan.yml`, of the commits since the previous
   release tag (the nearest `v*.*.*` tag reachable from the tagged commit), with the rules of that
   tag. With no previous release tag, it scans the whole history with the built-in rules. So the
-  publish does not rely on the result of the scans of earlier pushes to `main`.
+  publish does not rely on the result of the scans of earlier pushes to `main`. It does assume
+  that the commits up to the previous tag were scanned and found clean. That holds for `v0.7.1`
+  (its publish needed the scan of its push to `main` to pass) and for every tag whose release
+  scan passed. Delete a tag whose scan failed or
+  whose release was rejected (see "When something fails").
 - "Build and check":
   - the tagged commit must be on `main` (the tip of `main` or an ancestor of it);
   - the tag must equal `v` + the `package.json` version;
@@ -118,13 +122,13 @@ If a `v*` tag is deleted and GitHub starts a run for that push, every job is ski
 | "is not on main. Only tags on main are published." | The tag points at a commit that is not on `main`. A repository admin deletes the tag; then tag `origin/main` (step 5). |
 | "does not match the package.json version" | `version` in `package.json` differs from the tag. A repository admin deletes the tag; fix the version through steps 2 to 4, then tag again. |
 | The `publish` job waits and does not start | Nobody approved it. See step 6. |
-| The approval was rejected, or it expired (GitHub stops a job that waits for approval for more than 30 days) | Nothing was published. Re-run the run from the Actions page (possible up to 30 days after the run) and approve it. Otherwise a repository admin deletes the tag and pushes it again (`git push origin :refs/tags/vX.Y.Z`, then step 5), which starts a new run. |
+| The approval was rejected, or it expired (GitHub stops a job that waits for approval for more than 30 days) | Nothing was published. Re-run the run from the Actions page (possible up to 30 days after the run) and approve it. Otherwise a repository admin deletes the tag (`git push origin :refs/tags/vX.Y.Z`) and, if the release should go ahead, pushes it again (step 5), which starts a new run. If the release is not going ahead, the tag must stay deleted: the secret scan of the next release starts at the nearest `v*.*.*` tag, so a tag that was never released would hide its commits from that scan. |
 | The `publish` job was cancelled by another publish job | A second release tag was pushed while this one waited (one pending job per concurrency group). Re-run the cancelled run. |
 | The `publish` job is rejected by the environment's deployment rule | The `npm` environment allows deployments only from tags that match `v*.*.*`. Use a tag of that form. |
 | The publish step fails with an authentication error (`E404`, `ENEEDAUTH` or a trusted-publishing message) | The npm trusted-publisher settings do not match this workflow. See "One-time setup". Renaming `publish.yml` or the repository, or a different environment name in the npm settings, breaks publishing. |
 | "Version X.Y.Z is already on npm. Skipped the publish." | That version was published before. npm never accepts the same version twice. To release a change, raise the version and release again. |
 | "not yet visible on npm registry after 60s" (warning) | The registry is slow to show the new version. Check again after a few minutes with `npm view`. |
-| `ci` or `secret-scan` fails | Fix the cause through a pull request to `development` and then `main`, raise the version if it was already published, and tag the new merge commit. If the failure was flaky, re-run the failed jobs. |
+| `ci` or `secret-scan` fails | If the failure was flaky, re-run the failed jobs. Otherwise a repository admin first deletes the tag (`git push origin :refs/tags/vX.Y.Z`). This is required after a failed secret scan: the scan of the next release starts at the nearest `v*.*.*` tag, so a tag left in place would make the next scan skip the commits that failed. Then fix the cause through a pull request to `development` and then `main`, and tag the new merge commit. |
 
 ## One-time setup
 
