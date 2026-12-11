@@ -84,8 +84,7 @@ describe('fromViemWalletClient', () => {
     });
 
     expect(sendTransaction).toHaveBeenCalledTimes(1);
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    expect(sendTransaction.mock.calls[0][0]).not.toHaveProperty('gas');
+    expect(sendTransaction.mock.calls[0]![0]).not.toHaveProperty('gas');
   });
 });
 
