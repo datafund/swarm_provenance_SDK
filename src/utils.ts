@@ -179,3 +179,18 @@ const OWNER_PROOF_PREFIX = 'swarm-connect-owner-upload:';
 export function ownerProofMessage(stampId: string, timestamp: number): string {
   return `${OWNER_PROOF_PREFIX}${stampId.toLowerCase()}:${timestamp}`;
 }
+
+/** Longest gateway text kept on an error (`body` text, message), in characters: a proxy's error page is not kept whole */
+export const MAX_ERROR_TEXT = 4096;
+
+/**
+ * `text` cut to MAX_ERROR_TEXT characters (UTF-16 code units), with an
+ * ellipsis when cut. A cut never splits a surrogate pair.
+ */
+export function capText(text: string, max = MAX_ERROR_TEXT): string {
+  if (text.length <= max) return text;
+  let end = max - 1; // room for the ellipsis: a cut text is at most `max` characters
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--; // a high surrogate whose pair would be cut off
+  return `${text.slice(0, end)}…`;
+}

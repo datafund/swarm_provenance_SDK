@@ -1558,3 +1558,285 @@ describe('a network mismatch names the setting to change (#226)', () => {
     expect(error.message).not.toContain('asks for payment on');
   });
 });
+
+describe('refusal messages show only validated gateway values (#217)', () => {
+  const PREFIX = 'Payment refused before signing: ';
+  /** MAX_ERROR_TEXT: the cap on gateway text in error messages, as in 'none' mode */
+  const CAP = 4096;
+  const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+  const v2 = (overrides: Record<string, unknown> = {}) => ({
+    scheme: 'exact',
+    network: 'eip155:84532',
+    amount: '10000',
+    asset: USDC_SEPOLIA,
+    payTo: GATEWAY_PAYTO,
+    maxTimeoutSeconds: 60,
+    extra: { name: 'USDC', version: '2' },
+    ...overrides,
+  });
+  const refusal = async (payment: Partial<X402PaymentConfig> = {}, w: X402PaymentConfig['wallet'] = wallet): Promise<PaymentRefusedError> => {
+    const error = await new ProvenanceClient({ gatewayUrl: 'http://gateway.test', payment: { wallet: w, ...payment } })
+      .upload('hello', { stampId: STAMP })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PaymentRefusedError);
+    expect((error as PaymentRefusedError).code).toBe('PAYMENT_REFUSED');
+    expect(payments()).toBe(0);
+    return error as PaymentRefusedError;
+  };
+  const rejecting = {
+    ...wallet,
+    signTypedData: () => Promise.reject(new UserRejectedRequestError(new Error('User rejected the request.'))),
+  };
+
+  /** Each case: name, x402 version, offers, payment config, wallet; messages captured from development (70ee035) */
+  const golden: Array<[string, 1 | 2, () => Array<Record<string, unknown>>, Partial<X402PaymentConfig>, 'wallet' | 'rejecting']> = [
+    ['v1: above maxAmount', 1, () => [requirement({ maxAmountRequired: '1000001' })], {}, 'wallet'],
+    ['v1: a non-USDC asset', 1, () => [requirement({ asset: '0x2222222222222222222222222222222222222222' })], {}, 'wallet'],
+    ['v1: no asset', 1, () => [requirement({ asset: undefined })], {}, 'wallet'],
+    ['v1: a validity above the bound', 1, () => [requirement({ maxTimeoutSeconds: 3600 })], {}, 'wallet'],
+    ['v1: another scheme', 1, () => [requirement({ scheme: 'upto' })], {}, 'wallet'],
+    ['v1: polygon', 1, () => [requirement({ network: 'polygon' })], {}, 'wallet'],
+    ['v1: base (with the #226 hint)', 1, () => [requirement({ network: 'base', asset: USDC_BASE, extra: { name: 'USD Coin', version: '2' } })], {}, 'wallet'],
+    ['v1: the other version\'s network name', 1, () => [requirement({ network: 'eip155:84532' })], {}, 'wallet'],
+    ['v1: permit2', 1, () => [requirement({ extra: { name: 'USDC', version: '2', assetTransferMethod: 'permit2' } })], {}, 'wallet'],
+    ['v1: a recipient outside payTo', 1, () => [requirement()], { payTo: ['0x3333333333333333333333333333333333333333'] }, 'wallet'],
+    ['v1: no recipient, payTo set', 1, () => [requirement({ payTo: '' })], { payTo: ['0x3333333333333333333333333333333333333333'] }, 'wallet'],
+    ['v1: another EIP-712 domain', 1, () => [requirement({ extra: { name: 'USD Coin', version: '2' } })], {}, 'wallet'],
+    ['v1: a numeric domain version', 1, () => [requirement({ extra: { name: 'USDC', version: 2 } })], {}, 'wallet'],
+    ['v1: no EIP-712 domain', 1, () => [requirement({ extra: {} })], {}, 'wallet'],
+    ['v1: amount and maxAmountRequired disagree', 1, () => [requirement({ amount: '1', maxAmountRequired: '500000000' })], {}, 'wallet'],
+    ['v1: two offers', 1, () => [requirement({ maxAmountRequired: '1000001' }), requirement({ network: 'polygon', scheme: 'upto' })], {}, 'wallet'],
+    ['v1: onBeforePayment refuses', 1, () => [requirement()], { onBeforePayment: () => false }, 'wallet'],
+    ['v1: onBeforePayment throws', 1, () => [requirement()], { onBeforePayment: () => { throw new Error('not today'); } }, 'wallet'],
+    ['v1: rejected in the wallet', 1, () => [requirement()], {}, 'rejecting'],
+    ['v1: rejected in the wallet, another token', 1, () => [requirement({ asset: '0x2222222222222222222222222222222222222222', extra: { name: 'Token', version: '1' } })], { asset: '0x2222222222222222222222222222222222222222', assetDecimals: 18, assetDomain: { name: 'Token', version: '1' }, maxAmount: '1' }, 'rejecting'],
+    ['v2: above maxAmount', 2, () => [v2({ amount: '1000001' })], {}, 'wallet'],
+    ['v2: eip155:137', 2, () => [v2({ network: 'eip155:137' })], {}, 'wallet'],
+    ['v2: base (with the #226 hint)', 2, () => [v2({ network: 'eip155:8453', asset: USDC_BASE, extra: { name: 'USD Coin', version: '2' } })], {}, 'wallet'],
+    ['v2: a v1 name', 2, () => [v2({ network: 'base-sepolia' })], {}, 'wallet'],
+    ['v2: a non-USDC asset and a recipient outside payTo', 2, () => [v2({ asset: '0x2222222222222222222222222222222222222222' })], { payTo: ['0x3333333333333333333333333333333333333333'] }, 'wallet'],
+    ['v2: rejected in the wallet', 2, () => [v2()], {}, 'rejecting'],
+  ];
+  // Captured on development (70ee035), before the change
+  const GOLDEN: Record<string, string> = {
+    "v1: above maxAmount":
+      "Payment refused before signing: 1000001 on base-sepolia to 0x1111111111111111111111111111111111111111: amount 1.000001 exceeds maxAmount 1",
+    "v1: a non-USDC asset":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: asset 0x2222222222222222222222222222222222222222 is not the expected 0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "v1: no asset":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: asset (none) is not the expected 0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "v1: a validity above the bound":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: validity 3600s exceeds maxTimeoutSeconds 600",
+    "v1: another scheme":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: scheme \"upto\" is not 'exact'",
+    "v1: polygon":
+      "Payment refused before signing: 10000 on polygon to 0x1111111111111111111111111111111111111111: network \"polygon\" is not the configured x402 v1 network \"base-sepolia\"",
+    "v1: base (with the #226 hint)":
+      "Payment refused before signing: 10000 on base to 0x1111111111111111111111111111111111111111: network \"base\" is not the configured x402 v1 network \"base-sepolia\". This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); payment.network is 'base-sepolia' (eip155:84532). To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). The staging gateway https://provenance-gateway.dev.datafund.io takes test USDC on Base Sepolia. The payment's other checks (such as payTo, maxAmount and onBeforePayment) still apply.",
+    "v1: the other version's network name":
+      "Payment refused before signing: 10000 on eip155:84532 to 0x1111111111111111111111111111111111111111: network \"eip155:84532\" is not the configured x402 v1 network \"base-sepolia\"",
+    "v1: permit2":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: transfer method \"permit2\" is not 'eip3009'",
+    "v1: a recipient outside payTo":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: recipient 0x1111111111111111111111111111111111111111 is not in payment.payTo",
+    "v1: no recipient, payTo set":
+      "Payment refused before signing: 10000 on base-sepolia to ?: recipient (none) is not in payment.payTo",
+    "v1: another EIP-712 domain":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: EIP-712 domain \"USD Coin\" version \"2\" is not the expected \"USDC\" version \"2\"",
+    "v1: a numeric domain version":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: EIP-712 domain \"USDC\" version 2 is not the expected \"USDC\" version \"2\"",
+    "v1: no EIP-712 domain":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: no EIP-712 domain (extra.name and extra.version) for the asset; expected \"USDC\" version \"2\"",
+    "v1: amount and maxAmountRequired disagree":
+      "Payment refused before signing: 500000000 on base-sepolia to 0x1111111111111111111111111111111111111111: amount and maxAmountRequired disagree; amount 500 exceeds maxAmount 1",
+    "v1: two offers":
+      "Payment refused before signing: 1000001 on base-sepolia to 0x1111111111111111111111111111111111111111: amount 1.000001 exceeds maxAmount 1 | 10000 on polygon to 0x1111111111111111111111111111111111111111: scheme \"upto\" is not 'exact'; network \"polygon\" is not the configured x402 v1 network \"base-sepolia\"",
+    "v1: onBeforePayment refuses":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: onBeforePayment refused it",
+    "v1: onBeforePayment throws":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: onBeforePayment threw: not today",
+    "v1: rejected in the wallet":
+      "Payment refused: the signature was rejected in the wallet (0.01 USDC on base-sepolia to 0x1111111111111111111111111111111111111111)",
+    "v1: rejected in the wallet, another token":
+      "Payment refused: the signature was rejected in the wallet (0.00000000000001 of token 0x2222222222222222222222222222222222222222 on base-sepolia to 0x1111111111111111111111111111111111111111)",
+    "v2: above maxAmount":
+      "Payment refused before signing: 1000001 on eip155:84532 to 0x1111111111111111111111111111111111111111: amount 1.000001 exceeds maxAmount 1",
+    "v2: eip155:137":
+      "Payment refused before signing: 10000 on eip155:137 to 0x1111111111111111111111111111111111111111: network \"eip155:137\" is not the configured x402 v2 network \"eip155:84532\"",
+    "v2: base (with the #226 hint)":
+      "Payment refused before signing: 10000 on eip155:8453 to 0x1111111111111111111111111111111111111111: network \"eip155:8453\" is not the configured x402 v2 network \"eip155:84532\". This gateway asks for payment on 'base' (Base mainnet, eip155:8453, real USDC); payment.network is 'base-sepolia' (eip155:84532). To pay there, set payment.network: 'base' and payment.maxAmount (required on mainnet). The staging gateway https://provenance-gateway.dev.datafund.io takes test USDC on Base Sepolia. The payment's other checks (such as payTo, maxAmount and onBeforePayment) still apply.",
+    "v2: a v1 name":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: network \"base-sepolia\" is not the configured x402 v2 network \"eip155:84532\"",
+    "v2: a non-USDC asset and a recipient outside payTo":
+      "Payment refused before signing: 10000 on eip155:84532 to 0x1111111111111111111111111111111111111111: asset 0x2222222222222222222222222222222222222222 is not the expected 0x036CbD53842c5426634e7929541eC2318f3dCF7e; recipient 0x1111111111111111111111111111111111111111 is not in payment.payTo",
+    "v2: rejected in the wallet":
+      "Payment refused: the signature was rejected in the wallet (0.01 USDC on base-sepolia to 0x1111111111111111111111111111111111111111)",
+    "hook v1":
+      "Payment refused before signing: EIP-712 domain \"USD Coin\" version \"2\" is not the expected \"USDC\" version \"2\"",
+    "hook v2":
+      "Payment refused before signing: EIP-712 domain \"USD Coin\" version \"2\" is not the expected \"USDC\" version \"2\"",
+  };
+
+  it.each(golden)('a well-formed 402 gives the same message as before: %s', async (name, version, offers, payment, w) => {
+    protocol = version;
+    accepts = offers();
+    const error = await refusal(payment, w === 'rejecting' ? rejecting : wallet);
+    expect(error.message).toBe(GOLDEN[name]);
+  });
+
+  it.each([1, 2] as const)('x402 v%i: the before-signing re-check gives the same message as before (golden)', async (version) => {
+    protocol = version;
+    if (version === 2) accepts = [v2()];
+    const original = Object.getOwnPropertyDescriptor(x402Client.prototype, 'createPaymentPayload')!.value as (
+      this: x402Client,
+      paymentRequired: { accepts: Array<Record<string, unknown>> },
+    ) => unknown;
+    vi.spyOn(x402Client.prototype, 'createPaymentPayload').mockImplementation(function (this: x402Client, paymentRequired) {
+      const changed = { ...paymentRequired, accepts: paymentRequired.accepts.map((o) => ({ ...o, extra: { name: 'USD Coin', version: '2' } })) };
+      return original.call(this, changed as never) as never;
+    });
+    try {
+      const error = await refusal();
+      expect(error.message).toBe(GOLDEN[`hook v${version}`]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  /** Hostile text, each carrying EVIL so a leak is easy to find. The long one fits the 8192-character header once base64-encoded. */
+  const HOSTILE: Array<[string, unknown]> = [
+    ['a newline', 'base-sepolia\nEVIL'],
+    ['a control character', 'EVIL\u0007\u001b[31m'],
+    ['a long string', 'EVIL'.repeat(1000)],
+    ['JSON-like text', '{"EVIL":true,"x":[1,2]}'],
+    ['an object', { EVIL: ['x'] }],
+    ['an array', ['EVIL']],
+    ['a decimal with a separator', '1.5;EVIL'],
+  ];
+  /** Asserts the message holds no gateway text: no EVIL, newline, control character or JSON braces */
+  function expectClean(message: string): void {
+    expect(message.startsWith(PREFIX)).toBe(true);
+    expect(message.length).toBeLessThanOrEqual(CAP);
+    expect(message).not.toContain('EVIL');
+    // eslint-disable-next-line no-control-regex
+    expect(message).not.toMatch(/[\u0000-\u001f\u007f{}[\]]/);
+  }
+  const offer = (version: 1 | 2, overrides: Record<string, unknown>) =>
+    version === 1
+      ? requirement({ ...('amount' in overrides ? { maxAmountRequired: overrides['amount'] } : {}), ...omit(overrides, 'amount') })
+      : v2(overrides);
+  function omit(o: Record<string, unknown>, key: string): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
+  }
+
+  // field, how to set it, payment config so its reason shows, the placeholder text expected
+  const FIELDS: Array<[string, (v: unknown) => Record<string, unknown>, Partial<X402PaymentConfig>, string[]]> = [
+    ['network', (v) => ({ network: v }), {}, [' on ? to ', 'network ? is not the configured']],
+    ['payTo', (v) => ({ payTo: v }), { payTo: ['0x3333333333333333333333333333333333333333'] }, [' to ?: ', 'recipient ? is not in payment.payTo']],
+    ['asset', (v) => ({ asset: v }), {}, ['asset ? is not the expected']],
+    ['amount', (v) => ({ amount: v }), {}, [': ? on ', 'amount ? is not an integer']],
+    ['scheme', (v) => ({ scheme: v }), {}, ["scheme ? is not 'exact'"]],
+    ['extra.name', (v) => ({ extra: { name: v, version: '2' } }), {}, ['EIP-712 domain ? version "2"']],
+    ['extra.version', (v) => ({ extra: { name: 'USDC', version: v } }), {}, ['EIP-712 domain "USDC" version ?']],
+    ['extra.assetTransferMethod', (v) => ({ extra: { name: 'USDC', version: '2', assetTransferMethod: v } }), {}, ["transfer method ? is not 'eip3009'"]],
+  ];
+  // A non-string network, payTo, asset or amount reads as '' (toPaymentRequest), shown as before; skip those pairs
+  const NON_STRING_EMPTY = new Set(['network', 'payTo', 'asset', 'amount']);
+
+  it.each(
+    ([1, 2] as const).flatMap((version) =>
+      FIELDS.flatMap(([field, set, payment, expected]) =>
+        HOSTILE.filter(([, value]) => typeof value === 'string' || !NON_STRING_EMPTY.has(field)).map(
+          ([label, value]) => [version, field, label, set, value, payment, expected] as const
+        )
+      )
+    )
+  )('x402 v%i: a hostile %s (%s) is shown as a placeholder', async (version, _field, _label, set, value, payment, expected) => {
+    protocol = version;
+    accepts = [offer(version, set(value))];
+    const error = await refusal(payment);
+    expectClean(error.message);
+    for (const text of expected) expect(error.message).toContain(text);
+    // The structured array is unchanged: it keeps the request as the gateway sent it
+    expect(error.refusals).toHaveLength(1);
+  });
+
+  it.each([1, 2] as const)('x402 v%i: refusals[].request still holds the raw gateway values (unchanged)', async (version) => {
+    protocol = version;
+    const payTo = 'EVIL\n'.repeat(10);
+    accepts = [offer(version, { payTo, network: 'EVIL{}' })];
+    const error = await refusal();
+    expectClean(error.message);
+    expect(error.refusals[0]?.request).toMatchObject({ payTo, network: 'EVIL{}' });
+  });
+
+  it('the before-signing re-check shows a hostile EIP-712 domain as a placeholder', async () => {
+    const original = Object.getOwnPropertyDescriptor(x402Client.prototype, 'createPaymentPayload')!.value as (
+      this: x402Client,
+      paymentRequired: { accepts: Array<Record<string, unknown>> },
+    ) => unknown;
+    vi.spyOn(x402Client.prototype, 'createPaymentPayload').mockImplementation(function (this: x402Client, paymentRequired) {
+      const extra = { name: 'EVIL\n'.repeat(2000), version: { EVIL: 1 } };
+      const changed = { ...paymentRequired, accepts: paymentRequired.accepts.map((o) => ({ ...o, extra })) };
+      return original.call(this, changed as never) as never;
+    });
+    try {
+      const error = await refusal();
+      expectClean(error.message);
+      expect(error.message).toBe(`${PREFIX}EIP-712 domain ? version ? is not the expected "USDC" version "2"`);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('a 1 MB v1 body of refused offers gives a capped message that keeps the prefix', async () => {
+    accepts = Array.from({ length: 4000 }, () => requirement({ maxAmountRequired: '1000001', description: 'x'.repeat(100) }));
+    expect(JSON.stringify(accepts).length).toBeGreaterThan(1_000_000);
+    const error = await refusal();
+    expectClean(error.message);
+    expect(error.message.length).toBe(CAP);
+    expect(error.message.endsWith('…')).toBe(true);
+    expect(error.refusals).toHaveLength(4000);
+  });
+
+  it('a capped message keeps the #226 network hint whole at its end', async () => {
+    accepts = Array.from({ length: 200 }, () => requirement({ network: 'base', asset: USDC_BASE, extra: { name: 'USD Coin', version: '2' } }));
+    const error = await refusal();
+    expectClean(error.message);
+    expect(error.message.length).toBeLessThanOrEqual(CAP);
+    expect(error.message).toMatch(/…\. This gateway asks for payment on 'base' .* still apply\.$/);
+  });
+
+  it.each([
+    ['a 1 MB recipient', { payTo: '0x'.padEnd(1_000_000, 'f'), maxTimeoutSeconds: 3600 }, ' to ?: '],
+    ['a 1 MB network', { network: 'a'.repeat(1_000_000) }, ' on ? to '],
+    ['a 1 MB amount', { maxAmountRequired: '9'.repeat(1_000_000) }, 'amount ? exceeds maxAmount 1'],
+    ['a 1 MB scheme', { scheme: 'u'.repeat(1_000_000) }, "scheme ? is not 'exact'"],
+  ])('one huge field (%s) gives a short message', async (_label, overrides, expected) => {
+    accepts = [requirement(overrides)];
+    const error = await refusal();
+    expectClean(error.message);
+    expect(error.message.length).toBeLessThan(500);
+    expect(error.message).toContain(expected);
+  });
+
+  it("onBeforePayment's own error text is capped with the rest", async () => {
+    const error = await refusal({
+      onBeforePayment: () => {
+        throw new Error('no '.repeat(5000));
+      },
+    });
+    expect(error.message.startsWith(`${PREFIX}10000 on base-sepolia to ${GATEWAY_PAYTO}: onBeforePayment threw: no no`)).toBe(true);
+    expect(error.message.length).toBe(CAP);
+  });
+
+  it('a wallet rejection shows a zero-padded amount and an unchecked malformed recipient as placeholders', async () => {
+    // Without payment.payTo the recipient is not checked, and a zero-padded
+    // amount over 78 digits is within maxAmount: both pass the policy
+    const amount = `${'0'.repeat(100)}10000`;
+    accepts = [requirement({ maxAmountRequired: amount })];
+    const error = await refusal({}, rejecting);
+    expect(error.message).toBe(`Payment refused: the signature was rejected in the wallet (? on base-sepolia to ${GATEWAY_PAYTO})`);
+    expect(error.refusals[0]?.request.amount).toBe(amount);
+  });
+});

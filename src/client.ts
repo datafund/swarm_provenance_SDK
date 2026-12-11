@@ -46,11 +46,25 @@ import {
 import { buildMetadata, buildDocumentMetadata, documentHashText, verifyDocumentHash } from './metadata.js';
 import { verifyAllSignatures } from './notary.js';
 import { canonicalizeJsonText, notJsonError, NOT_REPRESENTABLE } from './canonical-json.js';
-import { toBytes, isAddress, ownerProofMessage, referencePathSegment, retryAfterSeconds, sha256Hex, base64ToBytes } from './utils.js';
 import {
+  toBytes,
+  isAddress,
+  ownerProofMessage,
+  referencePathSegment,
+  retryAfterSeconds,
+  sha256Hex,
+  base64ToBytes,
+  capText,
+  MAX_ERROR_TEXT,
+} from './utils.js';
+import {
+  ATOMIC_AMOUNT,
   decodePaymentHeader,
   formatAtomic,
   networkName,
+  shownAddress,
+  shownAmount,
+  shownNetwork,
   untilAborted,
   createX402Transport,
   resolvePaymentPolicy,
@@ -1153,10 +1167,17 @@ export class ProvenanceClient {
       // The person declined to sign in the wallet: a refusal, not a failure (#112)
       const request = state.approved;
       const price = request ? describePrice(request, this.paymentPolicy?.decimals, this.paymentPolicy) : undefined;
+      // The approved request passed the policy, but the recipient is unchecked
+      // without payment.payTo, and a zero-padded amount has no price: show only
+      // validated gateway values (#217)
       return new PaymentRefusedError(
-        `Payment refused: the signature was rejected in the wallet${
-          request ? ` (${price ?? `${request.amount} on ${request.network}`} to ${request.payTo})` : ''
-        }`,
+        capText(
+          `Payment refused: the signature was rejected in the wallet${
+            request
+              ? ` (${price ?? `${shownAmount(request.amount)} on ${shownNetwork(request.network)}`} to ${shownAddress(request.payTo)})`
+              : ''
+          }`
+        ),
         request ? [{ request, reasons: ['rejected in the wallet'] }] : []
       );
     }
@@ -1902,22 +1923,8 @@ function ownerProofHeaders(
   return { make, timeoutMessage };
 }
 
-/** Longest gateway text kept on an error (`body` text, message), in characters: a proxy's error page is not kept whole */
-const MAX_ERROR_TEXT = 4096;
 /** Largest JSON error body (characters of its text) kept parsed on `error.body`; a larger one is kept as capped text */
 const MAX_ERROR_JSON = 16384;
-
-/**
- * `text` cut to MAX_ERROR_TEXT characters (UTF-16 code units), with an
- * ellipsis when cut. A cut never splits a surrogate pair.
- */
-function capText(text: string, max = MAX_ERROR_TEXT): string {
-  if (text.length <= max) return text;
-  let end = max - 1; // room for the ellipsis: a cut text is at most `max` characters
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end--; // a high surrogate whose pair would be cut off
-  return `${text.slice(0, end)}…`;
-}
 
 /**
  * An error response's body. `parsed` is the JSON (read for code and message);
@@ -2007,12 +2014,6 @@ function priceOf(
   const shown = prices.slice(0, MAX_PRICES_SHOWN).join(' or ');
   return prices.length > MAX_PRICES_SHOWN ? `${shown} (and ${prices.length - MAX_PRICES_SHOWN} more)` : shown;
 }
-
-/** Longest amount read from the gateway, in digits: more than any token supply (2^256 has 78) */
-const MAX_AMOUNT_DIGITS = 78;
-
-/** An amount in a token's smallest unit: an integer string of 1-78 digits */
-const ATOMIC_AMOUNT = new RegExp(`^\\d{1,${MAX_AMOUNT_DIGITS}}$`);
 
 /**
  * A requested payment as a price, e.g. "0.01 USDC on base-sepolia". USDC is
