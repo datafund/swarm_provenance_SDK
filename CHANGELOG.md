@@ -27,7 +27,9 @@ the git tags (`v0.1.0` to `v0.6.1`).
   the SDK adds a payment note to (the payment flag, the retry advice, the note about a paid
   pool stamp, including after a policy refusal) is now at most 4096 characters with its
   notes: the notes show whole, and the text before them is cut with `…`. A
-  `PaymentOutcomeError` keeps its guidance whole and cuts the gateway's message. Well-formed
+  `PaymentOutcomeError` keeps its guidance whole and cuts the gateway's message. A
+  `StampError` whose message would go over the cap with the gateway's suggestion places the
+  suggestion, cut to 1024 characters, before the notes. Well-formed
   values give the same fields and messages as before. (#216)
 
 ## 0.7.1

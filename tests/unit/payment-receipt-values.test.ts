@@ -322,6 +322,46 @@ describe('the paid pool stamp note on a refused upload (#216, review of #255)', 
   });
 });
 
+describe('a paid pool error with a gateway suggestion (#216, review of #258)', () => {
+  const NOTE = ` (a payment was sent with this request and may have been charged; transaction ${TX_POOL})`;
+
+  it('a long message: the payment note and the retry advice show whole, with the suggestion, within the cap', async () => {
+    poolPaid = true;
+    answers[ACQUIRE] = {
+      status: 502,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: envelope({ code: 'POOL_FAILED', message: 'Gateway says no. ' + 'z'.repeat(MAX_ERROR_TEXT), suggestion: 'Try later.' }),
+    };
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.code).toBe('POOL_FAILED');
+    expect(error.payment?.transaction).toBe(TX_POOL);
+    expect(error.message.length).toBe(MAX_ERROR_TEXT);
+    expect(error.message.startsWith('Gateway says no. zzz')).toBe(true);
+    expect(error.message.endsWith(
+      `z…. Try later.${NOTE}. To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`
+    )).toBe(true);
+  });
+
+  it('a 6000-character suggestion on IDEMPOTENCY_KEY_REUSED: the payment note shows whole within the cap', async () => {
+    poolPaid = true;
+    const suggestion = 'Use a new key. ' + 's'.repeat(6000);
+    answers[ACQUIRE] = {
+      status: 409,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: envelope({ code: 'IDEMPOTENCY_KEY_REUSED', message: 'Key reused.', suggestion }),
+    };
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(error.payment?.transaction).toBe(TX_POOL);
+    expect(error.message.length).toBe(
+      'Key reused. '.length + 1024 + ' (the gateway did not charge the payment sent with this request)'.length
+    );
+    expect(error.message).toBe(
+      `Key reused. ${suggestion.slice(0, 1023)}… (the gateway did not charge the payment sent with this request)`
+    );
+  });
+});
+
 /*
  * Goldens: valid values give the same fields and messages as before #216.
  * The expected strings were captured from e74314e (the base of #216).
@@ -399,6 +439,20 @@ describe('valid values are reported exactly as before (#216 goldens)', () => {
         `so calling upload() again with idempotencyKey "${KEY}" does not return a valid answer. The payment may have been taken: ` +
         `contact the gateway operator with transaction ${TX_UPLOAD}. The pool stamp can still be used: to upload without buying another, ` +
         `call upload() again with stampId "${POOL_STAMP}" and a new idempotencyKey`
+    );
+  });
+
+  it('a paid pool error with a suggestion: the payment note, the suggestion and the retry advice', async () => {
+    poolPaid = true;
+    answers[ACQUIRE] = {
+      status: 502,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: envelope({ code: 'POOL_FAILED', message: 'Pool failed', suggestion: 'Try later.' }),
+    };
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.message).toBe(
+      `Pool failed (a payment was sent with this request and may have been charged; transaction ${TX_POOL}). Try later. ` +
+        `To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`
     );
   });
 

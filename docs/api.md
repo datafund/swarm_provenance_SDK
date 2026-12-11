@@ -693,7 +693,9 @@ An error message that the SDK adds a payment note to (the payment flag, the retr
 note about a paid pool stamp) is at most 4096 characters with its notes (#216). The notes show
 whole; a longer message is cut, with `…`, at the end of the text before the first note, so it
 keeps its start. A `PaymentOutcomeError` keeps its guidance whole, and the gateway's message
-after `Gateway: ` is cut to fit.
+after `Gateway: ` is cut to fit. A `StampError` adds the gateway's `detail.suggestion` after
+the message, as before, when the result fits. When it does not fit, the suggestion is cut to
+1024 characters and placed before the notes, and the text before it is cut.
 
 A failed request that carried a payment is not retried automatically. The one exception is a
 paid write answered with `IDEMPOTENCY_KEY_IN_PROGRESS` or `IDEMPOTENCY_UNAVAILABLE`, which is

@@ -384,13 +384,9 @@ export class ProvenanceClient {
           error,
         );
       }
-      throw withPayment(
-        new StampError(
-          error.suggestion ? `${error.message}${/[.!?]$/.test(error.message) ? '' : '.'} ${error.suggestion}` : error.message,
-          error.code
-        ),
-        error,
-      );
+      const stampError = withPayment(new StampError(error.message, error.code), error);
+      if (error.suggestion) withSuggestion(stampError, error.suggestion);
+      throw stampError;
     }
 
     const data = await this.readJson<GatewayAcquireStampResponse>(response);
@@ -1578,6 +1574,33 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
   return error;
 }
 
+/** Longest gateway suggestion kept when a message with payment notes would go over MAX_ERROR_TEXT */
+const MAX_SUGGESTION_TEXT = 1024;
+
+/**
+ * Add the gateway's suggestion to an error's message (#216). A message that
+ * stays within MAX_ERROR_TEXT reads as before: the message, then the
+ * suggestion. A longer message that has payment notes is rebuilt so the notes
+ * show whole: the text before the notes is cut, and the suggestion, cut to
+ * MAX_SUGGESTION_TEXT characters, goes before the notes and is kept whole by
+ * later notes.
+ */
+function withSuggestion(error: Error, suggestion: string): void {
+  const start = NOTES_START.get(error);
+  const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
+  const message = `${error.message}${separator}${suggestion}`;
+  if (start === undefined || message.length <= MAX_ERROR_TEXT) {
+    error.message = message;
+    return;
+  }
+  const notes = error.message.slice(start);
+  const before = error.message.slice(0, start);
+  const added = `${/[.!?]$/.test(before) ? ' ' : '. '}${capText(suggestion, MAX_SUGGESTION_TEXT)}`;
+  const head = capText(before, Math.max(1, MAX_ERROR_TEXT - added.length - notes.length));
+  error.message = capText(`${head}${added}${notes}`);
+  NOTES_START.set(error, head.length);
+}
+
 /**
  * Where the SDK's notes start in an error's message: its length before the
  * first appendNote(). The text before it (the reason, the gateway's text) is
@@ -1589,8 +1612,8 @@ const NOTES_START = new WeakMap<Error, number>();
  * Append an SDK note (payment flag, retry advice) to an error's message, which
  * then stays within MAX_ERROR_TEXT (#216). The notes are short and built from
  * validated values, so they show whole: a longer message is cut, with `…`, at
- * the end of the text before the first note. Notes that alone do not fit
- * (not expected) cut the whole message.
+ * the end of the text before the first note. When the notes alone do not
+ * fit (not expected), the new note shows whole and the text before it is cut.
  */
 function appendNote(error: Error, note: string): void {
   const start = NOTES_START.get(error) ?? error.message.length;
@@ -1602,8 +1625,9 @@ function appendNote(error: Error, note: string): void {
   }
   const notes = message.slice(start);
   if (notes.length >= MAX_ERROR_TEXT - 1) {
-    error.message = capText(message);
-    NOTES_START.set(error, error.message.length);
+    // Not expected: the new note shows whole, the text before it is cut
+    error.message = note.length < MAX_ERROR_TEXT - 1 ? `${capText(error.message, MAX_ERROR_TEXT - note.length)}${note}` : capText(message);
+    NOTES_START.set(error, error.message.length - Math.min(note.length, error.message.length));
     return;
   }
   const head = capText(message.slice(0, start), MAX_ERROR_TEXT - notes.length);
