@@ -59,8 +59,16 @@ Merging to `main` does not publish anything.
 
 6. **Approve the npm publish.** In GitHub, open Actions > Publish to npm > the run for the tag.
    The `ci`, `secret-scan` and "Build and check" jobs run first. Then the `publish` job waits for
-   a required reviewer of the `npm` environment. Select "Review deployments", select `npm`, and
-   approve.
+   a required reviewer of the `npm` environment.
+
+   Before approving, open the `secret-scan` job and its run summary. If it reports "Scan rules
+   changed since vX.Y.Z" (a warning and a summary line), review every change to
+   `.gitleaks.toml` and `.gitleaksignore` since the previous release tag, for example with
+   `git diff vX.Y.Z vA.B.C -- .gitleaks.toml .gitleaksignore`. Approve only if each new
+   allowlist entry or ignored fingerprint is a known false positive or a rotated secret. The
+   release scan uses these new rules for the commits it scans (see "What a tag release checks").
+
+   Then select "Review deployments", select `npm`, and approve.
 
 7. **Check the result.**
 
@@ -95,9 +103,20 @@ Before the `publish` job can start:
     the parent of the tagged commit), or the whole history if there is no previous release tag.
     So the publish does not rely on the result of the scans of earlier pushes to `main`.
   - Rules (`.gitleaks.toml`, `.gitleaksignore`): those of the tagged commit, if it is on `main`.
-    So a rule change merged to `main` since the previous tag applies. For a tag that is not on
-    `main` (which "Build and check" rejects anyway), the rules of the previous release tag, or the
-    built-in rules if there is none. Rules never come from a commit that is not on `main`.
+    So a rule change merged to `main` since the previous tag applies, and a finding can be fixed
+    on `main` and released. If the tagged commit is not on `main`, the rules of the previous
+    release tag, or the built-in rules if there is none. The rules are never read from the tagged
+    commit or its own commits in that case. The previous tag is not checked to be on `main`, but
+    "Build and check" refuses to publish a tag that is not on `main` anyway.
+  - Trade-off: for pull requests and pushes, the rules come from a commit outside the scanned
+    range (a manual run uses the ref's own rules, but it never gates a publish). For a release
+    tag on `main`, they come from inside it: a rule change in the range applies to the same
+    range. So a commit that adds a secret together with an allowlist entry or ignored fingerprint
+    for it passes the release scan, although the scans of its pull request and of its push to
+    `main` fail. The controls are the approver, who must review every
+    rule change the scan reports (step 6), and required status checks on `main` (#266), which
+    would stop such a commit from being merged. Setting up #266 is recommended before the first
+    tag release.
   - The scan assumes that the commits up to the previous tag were scanned and found clean. For
     `v0.7.1`, the current baseline: its commits were scanned when they were pushed to `main`, and
     a full-history scan of `v0.7.1` with its own rules (gitleaks 8.30.1, 312 commits) finds no

@@ -50,8 +50,7 @@ const gitEnv = (home: string): NodeJS.ProcessEnv => ({
 
 const git = (cwd: string, ...args: string[]): string => {
   const r = spawnSync('git', args, { cwd, env: gitEnv(cwd), encoding: 'utf8' });
-  if (r.status !== 0)
-    throw new Error(`git ${args.join(' ')} failed (${String(r.status)}): ${r.stderr}`);
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed (${String(r.status)}): ${r.stderr}`);
   return r.stdout.trim();
 };
 
@@ -102,7 +101,7 @@ describeRun('secret-scan.yml: force push to the default branch', () => {
         'for a in "$@"; do case "$a" in --log-opts=*) opts="${a#--log-opts=}";; esac; done',
         `if git log -p $opts | grep -q ${MARKER}; then echo "stub: marker found"; exit 1; fi`,
         'echo "stub: no marker"',
-      ].join('\n')
+      ].join('\n'),
     );
     chmodSync(join(runnerTemp, 'gitleaks'), 0o755);
     const script = join(dir, 'step.sh');
@@ -203,17 +202,20 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
         '  echo "stub: marker found"; exit 1',
         'fi',
         'echo "stub: no marker"',
-      ].join('\n')
+      ].join('\n'),
     );
     chmodSync(join(runnerTemp, 'gitleaks'), 0o755);
     const script = join(dir, 'step.sh');
     writeFileSync(script, scanStepRun(WORKFLOW));
+    const summary = join(dir, 'summary');
+    writeFileSync(summary, '');
 
     const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], {
       cwd: checkout,
       env: {
         ...gitEnv(dir),
         RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summary,
         EVENT: 'push',
         PR_BASE: '',
         PR_HEAD: '',
@@ -225,7 +227,12 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
       },
       encoding: 'utf8',
     });
-    return { status: r.status, log: `${r.stdout}${r.stderr}`, sha };
+    return {
+      status: r.status,
+      log: `${r.stdout}${r.stderr}`,
+      summary: readFileSync(summary, 'utf8'),
+      sha,
+    };
   };
 
   it('scans only the commits since the previous release tag', () => {
@@ -306,6 +313,70 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
     expect(r.log).toContain(`Rules from ${r.sha}: .gitleaksignore`);
     expect(r.log).toContain('stub: marker allowed by the rules');
     expect(r.status).toBe(0);
+  });
+
+  // A rule change in the range applies to that range. The scan reports it so
+  // the approver can review it; the scan result does not change.
+  const RULES_WARNING = '::warning::The scan rules changed since';
+
+  it('tag on main: warns and adds a summary line when the rules changed since the previous tag', () => {
+    const r = runTagScan([
+      {},
+      { tag: 'v1.2.2' },
+      { files: { '.gitleaks.toml': '[extend]\n' } },
+      {},
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.log).toContain('Rules changed since v1.2.2:');
+    expect(r.log).toContain(`${RULES_WARNING} v1.2.2: .gitleaks.toml.`);
+    expect(r.summary).toContain('Scan rules changed since v1.2.2 (.gitleaks.toml)');
+    expect(r.summary).toContain('.gitleaks.toml | 1 +');
+  });
+
+  it('tag on main: no warning when the rules did not change since the previous tag', () => {
+    const r = runTagScan([
+      { files: { '.gitleaksignore': 'x\n', '.gitleaks.toml': '[extend]\n' } },
+      { tag: 'v1.2.2' },
+      {},
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.log).toContain(`Rules from ${r.sha}: .gitleaks.toml .gitleaksignore`);
+    expect(r.log).not.toContain('Rules changed since');
+    expect(r.log).not.toContain(RULES_WARNING);
+    expect(r.summary).toBe('');
+  });
+
+  it('tag on main: a secret allowlisted in the same range passes, with the warning (the accepted trade-off)', () => {
+    const r = runTagScan([
+      {},
+      { tag: 'v1.2.2' },
+      { leak: true, files: { '.gitleaks.toml': `${ALLOW}\n` } },
+    ]);
+    expect(r.log).toContain('stub: marker allowed by the rules');
+    expect(r.status).toBe(0);
+    expect(r.log).toContain(`${RULES_WARNING} v1.2.2: .gitleaks.toml.`);
+    expect(r.summary).toContain('Scan rules changed since v1.2.2 (.gitleaks.toml)');
+  });
+
+  it('first tag on main: reports the rules files at the tagged commit', () => {
+    const r = runTagScan([
+      { files: { '.gitleaksignore': 'x\n', '.gitleaks.toml': '[extend]\n' } },
+      {},
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.log).toContain(
+      `${RULES_WARNING} the start of the history: .gitleaks.toml .gitleaksignore.`
+    );
+    expect(r.summary).toContain('Scan rules changed since the start of the history');
+  });
+
+  it('tag off main: no rules warning, since its own rules are not used', () => {
+    const r = runTagScan(
+      [{}, { tag: 'v1.2.2' }, { files: { '.gitleaks.toml': `${ALLOW}\n` } }],
+      true
+    );
+    expect(r.log).not.toContain(RULES_WARNING);
+    expect(r.summary).toBe('');
   });
 
   it('tag off main: does not use rules added by its own commits', () => {
