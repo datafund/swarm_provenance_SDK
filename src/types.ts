@@ -324,7 +324,8 @@ export interface SignedDocument {
 export interface PaymentReceipt {
   /**
    * Settlement transaction, from the gateway's receipt headers. Absent when the
-   * gateway did not send one (e.g. a browser, when CORS hides the headers).
+   * gateway did not send one (e.g. a browser, when CORS hides the headers), or
+   * sent one that is not `0x` and 64 hex characters (#216).
    */
   transaction?: string;
   /**
@@ -333,7 +334,7 @@ export interface PaymentReceipt {
    * whichever x402 version paid (#159); CAIP-2 with x402 v1's removal (#210).
    */
   network?: string;
-  /** Paying address, from the gateway's receipt */
+  /** Paying address, from the gateway's receipt; absent when it is not an address (#216) */
   payer?: string;
   /**
    * Amount the SDK signed, in the token's smallest unit (integer string, e.g.

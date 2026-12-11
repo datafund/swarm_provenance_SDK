@@ -297,3 +297,97 @@ describe('networkName: one network format in receipts and prices (#159)', () => 
     }
   });
 });
+
+describe('checkPaymentRequest reasons show only validated gateway values (#217)', () => {
+  const wallet = {
+    address: '0x1234567890abcdef1234567890abcdef12345678' as `0x${string}`,
+    signTypedData: vi.fn(),
+    readContract: vi.fn(),
+  };
+  const PAY_TO = '0x3333333333333333333333333333333333333333';
+  async function reasonsFor(overrides: Record<string, unknown>): Promise<string[]> {
+    const { checkPaymentRequest, resolvePaymentPolicy, toPaymentRequest } = await import('../../src/payment.js');
+    const policy = resolvePaymentPolicy({ wallet, payTo: [PAY_TO] });
+    const requirement = { ...VALID_V1_REQUIREMENT, payTo: PAY_TO, ...overrides };
+    return checkPaymentRequest(
+      toPaymentRequest(1, requirement),
+      requirement['extra'] as Record<string, unknown> | undefined,
+      policy,
+      requirement
+    );
+  }
+  const HOSTILE = ['EVIL\nline', 'EVIL\u0000', 'EVIL'.repeat(5000), '{"EVIL":1}'];
+
+  // field overrides for a valid value and for a hostile one; the reason for each (development's text for the valid one)
+  const REASONS: Array<[string, Record<string, unknown>, string, (v: unknown) => Record<string, unknown>, string]> = [
+    ['scheme', { scheme: 'upto' }, `scheme "upto" is not 'exact'`, (v) => ({ scheme: v }), `scheme ? is not 'exact'`],
+    [
+      'network',
+      { network: 'polygon' },
+      'network "polygon" is not the configured x402 v1 network "base-sepolia"',
+      (v) => ({ network: v }),
+      'network ? is not the configured x402 v1 network "base-sepolia"',
+    ],
+    [
+      'asset',
+      { asset: '0x2222222222222222222222222222222222222222' },
+      'asset 0x2222222222222222222222222222222222222222 is not the expected 0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+      (v) => ({ asset: v }),
+      'asset ? is not the expected 0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    ],
+    // An amount that is not an integer is never well formed: always the placeholder
+    ['amount (not an integer)', { maxAmountRequired: '' }, 'amount ? is not an integer', (v) => ({ maxAmountRequired: v }), 'amount ? is not an integer'],
+    [
+      'amount (exceeds)',
+      { maxAmountRequired: '1000001' },
+      'amount 1.000001 exceeds maxAmount 1',
+      () => ({ maxAmountRequired: '9'.repeat(79) }),
+      'amount ? exceeds maxAmount 1',
+    ],
+    [
+      'recipient',
+      { payTo: '0x1111111111111111111111111111111111111111' },
+      'recipient 0x1111111111111111111111111111111111111111 is not in payment.payTo',
+      (v) => ({ payTo: v }),
+      'recipient ? is not in payment.payTo',
+    ],
+    [
+      'transfer method',
+      { extra: { name: 'USDC', version: '2', assetTransferMethod: 'permit2' } },
+      `transfer method "permit2" is not 'eip3009'`,
+      (v) => ({ extra: { name: 'USDC', version: '2', assetTransferMethod: v } }),
+      `transfer method ? is not 'eip3009'`,
+    ],
+    [
+      'EIP-712 domain name',
+      { extra: { name: 'USD Coin', version: '2' } },
+      'EIP-712 domain "USD Coin" version "2" is not the expected "USDC" version "2"',
+      (v) => ({ extra: { name: v, version: '2' } }),
+      'EIP-712 domain ? version "2" is not the expected "USDC" version "2"',
+    ],
+    [
+      'EIP-712 domain version',
+      { extra: { name: 'USDC', version: 2 } },
+      'EIP-712 domain "USDC" version 2 is not the expected "USDC" version "2"',
+      (v) => ({ extra: { name: 'USDC', version: v } }),
+      'EIP-712 domain "USDC" version ? is not the expected "USDC" version "2"',
+    ],
+  ];
+
+  it.each(REASONS)('%s: a valid value keeps its text, a hostile one is a placeholder', async (_name, valid, validReason, hostile, hostileReason) => {
+    expect(await reasonsFor(valid)).toEqual([validReason]);
+    for (const value of HOSTILE) {
+      const reasons = await reasonsFor(hostile(value));
+      expect(reasons).toEqual([hostileReason]);
+    }
+  });
+
+  it('a non-string EIP-712 domain or transfer method is a placeholder, not JSON', async () => {
+    expect(await reasonsFor({ extra: { name: { EVIL: [1] }, version: ['2'] } })).toEqual([
+      'EIP-712 domain ? version ? is not the expected "USDC" version "2"',
+    ]);
+    expect(await reasonsFor({ extra: { name: 'USDC', version: '2', assetTransferMethod: { EVIL: 1 } } })).toEqual([
+      `transfer method ? is not 'eip3009'`,
+    ]);
+  });
+});

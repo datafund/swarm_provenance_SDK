@@ -756,8 +756,7 @@ describe('ChainClient', () => {
       await client.anchor(SAMPLE_HASH, 'dataset');
 
       expect(sendTransaction).toHaveBeenCalledTimes(1);
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      expect(sendTransaction.mock.calls[0][0]).not.toHaveProperty('gas');
+      expect(sendTransaction.mock.calls[0]![0]).not.toHaveProperty('gas');
     });
   });
 
@@ -803,11 +802,11 @@ describe('ChainClient', () => {
     const H3: Hex = `0x${'33'.repeat(32)}`;
     const OTHER: Address = '0x9999999999999999999999999999999999999999';
     const ZERO_ADDR = '0x' + '00'.repeat(20);
-    let sendTransaction: ReturnType<typeof vi.fn<[unknown], Promise<Hex>>>;
+    let sendTransaction: ReturnType<typeof vi.fn<(tx: unknown) => Promise<Hex>>>;
     let client: ChainClient;
 
     beforeEach(() => {
-      sendTransaction = vi.fn<[unknown], Promise<Hex>>().mockResolvedValue(MOCK_TX_HASH);
+      sendTransaction = vi.fn<(tx: unknown) => Promise<Hex>>().mockResolvedValue(MOCK_TX_HASH);
       client = new ChainClient({
         chain: 'base-sepolia',
         signer: { ...createMockSigner(), sendTransaction },
@@ -2261,11 +2260,11 @@ describe('ChainClient', () => {
   describe('setStorageRef', () => {
     const STORAGE_REF = 'cd'.repeat(32);
     const STORAGE_REF_0X: Hex = `0x${STORAGE_REF}`;
-    let sendTransaction: ReturnType<typeof vi.fn<[unknown], Promise<Hex>>>;
+    let sendTransaction: ReturnType<typeof vi.fn<(tx: unknown) => Promise<Hex>>>;
     let client: ChainClient;
 
     beforeEach(() => {
-      sendTransaction = vi.fn<[unknown], Promise<Hex>>().mockResolvedValue(MOCK_TX_HASH);
+      sendTransaction = vi.fn<(tx: unknown) => Promise<Hex>>().mockResolvedValue(MOCK_TX_HASH);
       client = new ChainClient({
         chain: 'base-sepolia',
         signer: { ...createMockSigner(), sendTransaction },
