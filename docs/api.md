@@ -738,6 +738,27 @@ causes are:
   within the first 8 levels of the error's `cause` chain. Its reason in `refusals` is `'rejected in the wallet'`.
   `refusals` is empty if the SDK did not record which request was being signed.
 
+The message shows a value from the gateway's 402 only when it is well formed (#217): a network
+that `networkName()` accepts (shown as offered), a `payTo` or asset that is an address, an
+amount of 1 to 78 decimal digits, and a scheme, EIP-712 domain name or version, or transfer
+method that is a number or an ASCII string of at most 64 characters that starts with a letter or
+digit and contains only letters, digits, spaces, `.`, `_`, `-`, `(` and `)` (so a token name
+such as `"USD Coin (PoS)"` shows). Any other value shows as `?`. An empty asset or recipient
+shows as `(none)` in a reason, and as `?` in the per-option summary and in the wallet-rejection
+message.
+
+The refusal text the SDK builds is at most 4096 characters, the cap on gateway text in other
+errors. For a policy refusal (the per-option summary, or the re-check before signing), a longer
+text is cut with `…` before the network hint, so the message starts with
+`Payment refused before signing: ` and keeps the hint whole. The wallet-rejection message is
+capped the same way but has its own prefix, `Payment refused: `, as does the message for a 402
+with no readable requirements. A note that `upload()` appends afterwards, saying that the pool
+stamp was paid for and naming its transaction, is not counted in the cap; #216 handles it.
+
+`error.refusals[].request` holds the gateway's offered values as received, not validated, and
+so does the `PaymentRequest` that `onBeforePayment` receives. Code that prints or logs them
+should treat them as untrusted input.
+
 ### PaymentConfigurationError
 
 `code: 'PAYMENT_CONFIGURATION'`. Invalid x402 config, or missing `@x402` packages.
