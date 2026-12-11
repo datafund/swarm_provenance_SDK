@@ -34,6 +34,20 @@ the git tags (`v0.1.0` to `v0.6.1`).
   parts and the notes. Well-formed
   values give the same fields and messages as before. (#216)
 
+### CI and repository
+
+- npm publishing starts from a pushed release tag, not from a merge to `main`. A tag `vX.Y.Z`
+  on a commit on `main` runs `publish.yml`: the `ci.yml` matrix, the secret scan, and a build
+  job that checks that the tagged commit is on `main` and that the tag equals `v` + the
+  `package.json` version. The `publish` job then waits for a required reviewer of the GitHub
+  environment `npm`, and publishes with trusted publishing (OIDC) and provenance. Only that job
+  has `id-token: write`. The workflow no longer creates tags or needs write access, and the
+  tip-of-`main` check is removed. A manual run is a dry run that never publishes. For a release
+  tag, the secret scan covers the commits since the previous release tag, with the rules of the
+  tagged commit, and reports any rule change in that range for the approver. Pushes to `main` now
+  run `ci.yml` and the secret scan directly. `RELEASING.md` describes the release steps and the
+  required npm trusted-publisher setting. (#250)
+
 ## 0.7.1
 
 - The npm package now contains `AGENTS.md` and the agent skill
