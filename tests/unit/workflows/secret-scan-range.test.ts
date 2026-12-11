@@ -50,7 +50,8 @@ const gitEnv = (home: string): NodeJS.ProcessEnv => ({
 
 const git = (cwd: string, ...args: string[]): string => {
   const r = spawnSync('git', args, { cwd, env: gitEnv(cwd), encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed (${String(r.status)}): ${r.stderr}`);
+  if (r.status !== 0)
+    throw new Error(`git ${args.join(' ')} failed (${String(r.status)}): ${r.stderr}`);
   return r.stdout.trim();
 };
 
@@ -101,7 +102,7 @@ describeRun('secret-scan.yml: force push to the default branch', () => {
         'for a in "$@"; do case "$a" in --log-opts=*) opts="${a#--log-opts=}";; esac; done',
         `if git log -p $opts | grep -q ${MARKER}; then echo "stub: marker found"; exit 1; fi`,
         'echo "stub: no marker"',
-      ].join('\n'),
+      ].join('\n')
     );
     chmodSync(join(runnerTemp, 'gitleaks'), 0o755);
     const script = join(dir, 'step.sh');
@@ -125,6 +126,87 @@ describeRun('secret-scan.yml: force push to the default branch', () => {
     const log = `${r.stdout}${r.stderr}`;
     expect(log).toContain('Scanning 2 commit(s)');
     expect(log).toContain('stub: marker found');
+    expect(r.status).toBe(1);
+  });
+});
+
+// publish.yml calls secret-scan.yml for a pushed release tag (#250). A new tag
+// has no "before" commit, so the scan covers the commits that are not on the
+// default branch. A tag on main has none, and its commits were scanned when
+// they were pushed to main.
+describeRun('secret-scan.yml: release tag push (#250)', () => {
+  const ZERO = '0000000000000000000000000000000000000000';
+
+  const runTagScan = (onMain: boolean) => {
+    const dir = mkdtempSync(join(tmpdir(), 'secret-scan-tag-'));
+    tempDirs.push(dir);
+    const origin = join(dir, 'origin.git');
+    const work = join(dir, 'work');
+    git(dir, 'init', '-q', '--bare', origin);
+    git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    git(dir, 'init', '-q', work);
+    git(work, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    git(work, 'remote', 'add', 'origin', origin);
+    git(work, 'commit', '-q', '--allow-empty', '-m', 'A');
+    git(work, 'push', '-q', 'origin', 'main');
+    if (!onMain) {
+      // A commit that is only on the tag, with the marker
+      writeFileSync(join(work, 'leak.txt'), `${MARKER}\n`);
+      git(work, 'add', 'leak.txt');
+      git(work, 'commit', '-q', '-m', 'S');
+    }
+    const sha = git(work, 'rev-parse', 'HEAD');
+    git(work, 'tag', 'v1.2.3', sha);
+    git(work, 'push', '-q', 'origin', 'v1.2.3');
+
+    const checkout = join(dir, 'checkout');
+    git(dir, 'clone', '-q', origin, checkout);
+    git(checkout, 'checkout', '-q', sha);
+
+    const runnerTemp = join(dir, 'runner');
+    git(dir, 'init', '-q', runnerTemp);
+    writeFileSync(
+      join(runnerTemp, 'gitleaks'),
+      [
+        '#!/usr/bin/env bash',
+        'for a in "$@"; do case "$a" in --log-opts=*) opts="${a#--log-opts=}";; esac; done',
+        `if git log -p $opts | grep -q ${MARKER}; then echo "stub: marker found"; exit 1; fi`,
+        'echo "stub: no marker"',
+      ].join('\n')
+    );
+    chmodSync(join(runnerTemp, 'gitleaks'), 0o755);
+    const script = join(dir, 'step.sh');
+    writeFileSync(script, scanStepRun(WORKFLOW));
+
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+      cwd: checkout,
+      env: {
+        ...gitEnv(dir),
+        RUNNER_TEMP: runnerTemp,
+        EVENT: 'push',
+        PR_BASE: '',
+        PR_HEAD: '',
+        PUSH_BEFORE: ZERO,
+        SHA: sha,
+        REF_NAME: 'v1.2.3',
+        DEFAULT_BRANCH: 'main',
+      },
+      encoding: 'utf8',
+    });
+    return { status: r.status, log: `${r.stdout}${r.stderr}` };
+  };
+
+  it('passes a tag on main with no commits to scan', () => {
+    const r = runTagScan(true);
+    expect(r.log).toContain('Scanning 0 commit(s)');
+    expect(r.log).toContain('stub: no marker');
+    expect(r.status).toBe(0);
+  });
+
+  it('scans the commits of a tag that is not on main', () => {
+    const r = runTagScan(false);
+    expect(r.log).toContain('Scanning 1 commit(s)');
+    expect(r.log).toContain('stub: marker found');
     expect(r.status).toBe(1);
   });
 });

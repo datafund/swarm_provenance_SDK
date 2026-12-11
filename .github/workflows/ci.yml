@@ -1,13 +1,12 @@
 name: CI
 
 on:
-  # A push to main runs this workflow through publish.yml (workflow_call),
-  # so it is not listed here. This runs the matrix once per push to main.
   push:
-    branches: [development]
+    branches: [main, development]
   pull_request:
     branches: [main, development]
-  # publish.yml calls this workflow and publishes only if it passes.
+  # publish.yml calls this workflow for a release tag and publishes only if
+  # it passes.
   workflow_call:
 
 permissions:

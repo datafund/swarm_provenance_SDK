@@ -214,66 +214,38 @@ pnpm format         # Prettier
 2. Do work, commit, push, create PR to `development`
 3. Merge to `development` after CI passes
 4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, create PR from `development` → `main`
-5. After merge to `main`, CI auto-publishes to npm and creates a git tag (if the commit is still the tip of `main`; see Releasing)
+5. After merge to `main`, a maintainer tags the merge commit `vX.Y.Z` and pushes the tag. The tag starts the npm publish, which waits for approval (see [RELEASING.md](RELEASING.md)). Merging to `main` alone publishes nothing.
 
 A new user-facing feature also updates the docs hub README ([datafund/provenance](https://github.com/datafund/provenance)) and the dataprovenance.app docs page (`src/pages/docs.astro` in [datafund/dataprovenance-app](https://github.com/datafund/dataprovenance-app)).
 
 ### Releasing to npm
 
-Publishing is automated via `.github/workflows/publish.yml`:
-- Triggers on push to `main`
-- Runs the full `ci.yml` matrix first (it calls `ci.yml` through `workflow_call`). The publish job needs it to pass for that commit.
-- Runs the secret scan (`secret-scan.yml`, also through `workflow_call`) on the pushed range. The publish job needs it to pass for that commit.
-- Only one publish job runs at a time (job-level concurrency group `npm-publish`). The group does not keep push order: a publish job joins it only after its own matrix and scan finish.
-- Checks if `package.json` version is already published
-- If the version is new: runs tests on Node 24, builds, and then publishes to npm and tags `vX.Y.Z` only if the commit is still the tip of `main` (`git ls-remote origin refs/heads/main`, right before `npm publish`). If a different commit is on `main` (normally a newer one), the job skips publish and tag with a warning and a line in the run summary: that commit's own run should publish. So an older push that reaches the group late cannot move npm `latest` back (#188). If the tip cannot be read, the job fails; re-run that run, and it publishes if its commit is still the tip.
-- If the version is already published but its tag `vX.Y.Z` is missing on origin (for example, the tag push failed after `npm publish`), the job pushes the tag, but only if the commit is the tip of `main`. It never publishes again. The tag then points at the tip commit, which can be a later commit with the same version as the one that published. If origin cannot be read, the job fails. The workflow cannot fix one case: a version published, its tag push failed, and then a commit with a different version became the tip. The workflow never creates that `vX.Y.Z` tag. Push it by hand: `git tag vX.Y.Z <publishing commit> && git push origin vX.Y.Z`. The repository has no tag rulesets today.
-- A version that already published is not affected by the tip check.
-- Re-running a run whose commit is no longer the tip of `main` skips publish and tag. Three points apply:
-  - A re-run uses the workflow file of its own commit, so a run from before this change has no tip check. Do not re-run such a run: it could publish its version and move `latest` back.
-  - GitHub allows a re-run only up to 30 days after the run.
-  - A re-run's publish job joins the `npm-publish` group, so it can cancel the tip commit's pending job (see the cancel case below).
-- If `main` is force-moved back to an older commit, that push starts a run and the older commit is now the tip, so an unpublished version there publishes and moves `latest` back. This is the same accepted limit as a lower version (see below). Branch protection disables force pushes to `main` today, so this case needs a protection change first.
-- A superseded version is never published, even when both commits pass, if the newer commit is pushed before the older commit's tip-check step runs. Example: commit A sets 0.7.0, commit B sets 0.7.1, and B is pushed before A's tip-check step runs. Then 0.7.0 never reaches npm. If A's tip-check step runs first, 0.7.0 publishes. A later commit with the same version publishes that version, from its own code.
-- If the newer commit's own run fails its checks, and that commit was pushed before the older commit's tip-check step ran, nothing publishes. A fix merged to `main` then publishes the version in its `package.json`. If the failure was flaky, re-run the failed run instead.
-- If the newer commit was pushed before the older commit's tip-check step ran, and its push starts no workflow run (a skip marker in the commit message: `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]` or `skip-checks: true`; or a push made with `GITHUB_TOKEN`), nothing publishes: the older run skips because it is not the tip. `publish.yml` has no `workflow_dispatch`, so the tip commit has no run to re-run, and pushing the same SHA again starts nothing. The only recovery is a new commit that a user merges to `main` through a pull request, without a skip marker. For example, push an empty commit to a branch cut from `main` and merge it to `main` by pull request with a merge commit (not squash or rebase). A merge commit always creates a new commit on `main`. A `development` → `main` pull request also works, but it also releases what is on `development`. Branch protection rejects a direct push to `main`. A merge in the GitHub interface counts as a user push and starts `publish.yml`.
-- By default, GitHub keeps at most one pending job per group. A job that joins later cancels the pending one, by queue order, not by commit. So the tip commit's pending job can be cancelled by an older commit's job, which the tip check then skips, and nothing publishes. If the tip commit's publish run was cancelled, re-run it; this is safe because of the tip check. A re-run works only within GitHub's 30-day re-run window. After that, the only recovery is a new commit that a user merges to `main` through a pull request, without a skip marker (see the no-run case above). `queue: max` would prevent this case. It is not used because GitHub accepting the key is not checked on a real run, and an invalid `publish.yml` would stop both publishing and the secret scan of pushes to `main` (#187).
-- There is no npm version comparison. If the tip of `main` sets an unpublished version lower than `latest` (for example a 0.6.2 hotfix after 0.7.0), that version publishes and moves `latest` back. The workflow cannot publish such a hotfix under a tag other than `latest`.
-- If version unchanged: skips publish (safe for non-release merges), and pushes the tag only if it is missing and the commit is the tip of `main` (see above)
+The release steps, the checks and the recovery cases are in [RELEASING.md](RELEASING.md). In short, `.github/workflows/publish.yml`:
+- Runs on a pushed tag that matches `v*.*.*`, and by hand (`workflow_dispatch`). It does not run on a push to `main`, and it never creates tags.
+- Runs the full `ci.yml` matrix and the secret scan (`secret-scan.yml`), both through `workflow_call`, and a "Build and check" job: the tagged commit must be on `main`, the tag must equal `v` + the `package.json` version, then type check, lint, test, build and `npm pack --dry-run` on Node 24.
+- Publishes in the `publish` job, which runs only for a pushed tag, uses the GitHub environment `npm` (a required reviewer approves each publish; only `v*.*.*` tags may deploy), and has job-level concurrency group `npm-publish`. If the version is already on npm, it skips the publish with a notice.
+- A manual run is a dry run: the `publish` job does not run, and the run never requests the `npm` environment or an OIDC token.
+- Only maintainers can create `v*` tags (tag ruleset "Release tags").
 
 #### npm authentication
 
 `publish.yml` publishes with npm trusted publishing (OIDC). There is no npm token in the repository.
-- The publish job has `id-token: write` and runs `npm publish --access public --provenance` on Node 24 (npm 11).
-- npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher).
-- Evidence: 0.6.1 on npm shows `_npmUser` "GitHub Actions <npm-oidc-no-reply@github.com>", and its SLSA provenance names `.github/workflows/publish.yml`, `refs/heads/main` of `datafund/swarm_provenance_SDK` (`npm view @datafund/swarm-provenance@0.6.1 dist.attestations` gives the attestations URL; the workflow path and ref are in the base64 DSSE payload of the SLSA attestation at that URL).
+- The `publish` job (and only that job) has `id-token: write` and runs `npm publish --access public --provenance` on Node 24 (npm 11).
+- npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher). That setting has an optional Environment field; see RELEASING.md, "One-time setup".
+- Evidence: 0.6.1 on npm shows `_npmUser` "GitHub Actions <npm-oidc-no-reply@github.com>", and its SLSA provenance names `.github/workflows/publish.yml`, `refs/heads/main` of `datafund/swarm_provenance_SDK` (`npm view @datafund/swarm-provenance@0.6.1 dist.attestations` gives the attestations URL; the workflow path and ref are in the base64 DSSE payload of the SLSA attestation at that URL). Versions published from a tag name `refs/tags/vX.Y.Z` instead.
 - Keep three settings in `publish.yml`, found when publishing was first set up (April 2026): Node 24 (Node 22's npm 10 has no trusted publishing, which needs npm 11.5 or later, and upgrading npm on the Node 22.22.2 runner failed); no `registry-url` in `actions/setup-node` (with it, setup-node writes an npm config that sends `NODE_AUTH_TOKEN`, a placeholder unless set, instead of the OIDC token, and the publish failed); and `npm publish`, not `pnpm publish`.
 - If the workflow file or the repository is renamed, update the trusted publisher on npmjs.com first. Otherwise the publish step fails with an authentication error, and nothing is published.
-- npm maintainers of the package (`npm view @datafund/swarm-provenance maintainers`) can change that setting and deprecate versions. Deprecation is manual (see below); the workflow never does it.
+- npm maintainers of the package (`npm view @datafund/swarm-provenance maintainers`) can change that setting and deprecate versions. Deprecation is manual (see RELEASING.md); the workflow never does it.
 
-To release a new version:
-1. On `development`, bump version: edit `package.json` `"version"` field
-2. Commit: `chore: bump version to X.Y.Z`
-3. Add the version's entry to `CHANGELOG.md`: what changed for users, with issue numbers, and any open release-gate items. Check every entry against the code at the head of `development` and at the previous tag (`git show vX.Y.Z:<path>`), including entries written before later pull requests changed the same code.
-4. Before the release pull request, check:
-   - CI passes on the head of `development`.
-   - `pnpm test` passes in a `node:18` container (`docker run --rm -v "$PWD:/repo:ro" node:18 bash -c "corepack enable; cp -r /repo /tmp/w && cd /tmp/w && rm -rf node_modules && pnpm install --frozen-lockfile && pnpm test"`). CI tests Node 18, and a local run on a newer Node can pass while Node 18 fails.
-   - The version is not on npm yet (`npm view @datafund/swarm-provenance versions`), and its tag does not exist (`git ls-remote --tags origin vX.Y.Z`).
-5. Create PR `development` → `main`, and merge it with a merge commit.
-6. After merge, npm publish happens automatically (if the commit is still the tip of `main`; see Releasing). Then check:
-   - the "Publish to npm" run for the merge commit passed;
-   - `npm view @datafund/swarm-provenance version` shows the new version, and `npm view @datafund/swarm-provenance@X.Y.Z dist.attestations` shows its provenance;
-   - `git ls-remote --tags origin vX.Y.Z` shows the tag.
-7. If an older version must not be used any more, deprecate it by hand with a maintainer's npm login: `npm deprecate @datafund/swarm-provenance@X.Y.Z "<reason and the version to upgrade to>"`.
+To release a new version, follow [RELEASING.md](RELEASING.md).
 
 ### CI
 
-- `.github/workflows/ci.yml` — Runs on all PRs to `main`/`development` and on pushes to `development`. On a push to `main`, `publish.yml` calls it, so the matrix runs once and gates the publish.
+- `.github/workflows/ci.yml` — Runs on all PRs to `main`/`development` and on pushes to `main` and `development`. For a release tag, `publish.yml` calls it, and the publish needs it to pass.
 - Matrix: Node 18.x + 20.x
 - Steps: typecheck → lint → test → build → verify dist → verify viem guard (CJS chain entry with viem present, absent, and bundled by tsup's esbuild)
 - `actionlint` job (in `ci.yml`): lints all workflow files, including their run scripts through shellcheck, and fails on any finding. actionlint 1.7.12 and shellcheck 0.11.0 run as pinned, checksum-verified release binaries. Check locally with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
-- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `development` and by hand. On a push to `main`, `publish.yml` calls it, so the scan runs once and gates the publish.
-- Pushes to `main` are scanned only inside the "Publish to npm" workflow. If that workflow is disabled or its file is invalid, pushes to `main` are not scanned.
+- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `main` and `development` and by hand. For a release tag, `publish.yml` calls it, and the publish needs it to pass; a tag on `main` has no new commits to scan.
 
 ## Gateway URLs
 
