@@ -278,6 +278,12 @@ or is malformed, is replaced by the signed network, so `network` is always a v1 
 price message differs: it shows a CAIP-2 ID with no known v1 name as the 402 sent it. `network`
 changes to CAIP-2 with the removal of x402 v1 (#210).
 
+`transaction` is set only when the gateway's value is `0x` and 64 hex characters, and `payer`
+only when it is an address (`0x` and 40 hex characters), both in any case and kept as sent
+(#216). The transaction comes from `X-Payment-Transaction`, else the receipt header; a
+malformed header value is skipped and the receipt's is used. A malformed value is left out, as
+the gateway's `"unknown"` placeholder is, so the receipt never holds other gateway text.
+
 **Errors:**
 
 | Error | Code | When |
@@ -675,6 +681,24 @@ interface PaymentAttempt {
 }
 ```
 
+`transaction`, `payer` and `nonce` follow the receipt's rules (#216): the transaction from
+`X-Payment-Transaction`, else the receipt header, else the error body (`detail.transaction`,
+else a top-level `transaction`), and only when it is `0x` and 64 hex characters; `payer` only
+when it is an address; `nonce` only when it is `0x` and 64 hex characters (an EIP-3009
+authorization nonce is bytes32). Anything else is left out, and a message that would name it
+reads as when the gateway sent none: for example, the advice to contact the gateway operator
+names the idempotency key instead of a transaction.
+
+An error message that the SDK adds a payment note to (the payment flag, the retry advice, the
+note about a paid pool stamp) is at most 4096 characters with its notes (#216). The notes show
+whole, and so do the parts the SDK adds before them: the network hint of a policy refusal, the
+`(price: …)` of a 402 and the Retry-After note of a 429. A longer message is cut, with `…`, at
+the end of the text before those parts, so it keeps its start. A `PaymentOutcomeError` keeps its guidance and the price whole, and the
+gateway's message after `Gateway: ` is cut to fit. A `StampError` adds the gateway's
+`detail.suggestion` after the message, as before, when the result fits. When it does not fit,
+or a note added later does not fit, the suggestion is cut to 1024 characters and placed before
+those parts and the notes, and the text before it is cut.
+
 A failed request that carried a payment is not retried automatically. The one exception is a
 paid write answered with `IDEMPOTENCY_KEY_IN_PROGRESS` or `IDEMPOTENCY_UNAVAILABLE`, which is
 retried with the same Idempotency-Key (see X402PaymentConfig).
@@ -753,7 +777,9 @@ text is cut with `…` before the network hint, so the message starts with
 `Payment refused before signing: ` and keeps the hint whole. The wallet-rejection message is
 capped the same way but has its own prefix, `Payment refused: `, as does the message for a 402
 with no readable requirements. A note that `upload()` appends afterwards, saying that the pool
-stamp was paid for and naming its transaction, is not counted in the cap; #216 handles it.
+stamp was paid for, is counted in the cap (#216): the note and the network hint show whole, and
+the refusal text before them is cut to make room. The note names the stamp's transaction only when it is `0x` and
+64 hex characters.
 
 `error.refusals[].request` holds the gateway's offered values as received, not validated, and
 so does the `PaymentRequest` that `onBeforePayment` receives. Code that prints or logs them

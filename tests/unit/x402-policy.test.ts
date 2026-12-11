@@ -285,7 +285,7 @@ describe('a paid request is never retried (#107)', () => {
   });
 
   it('a 502 after payment produces exactly one payment and an error that says so', async () => {
-    afterPayment = { status: 502, headers: { 'X-Payment-Transaction': '0xabc123' }, body: { detail: 'Bee upload failed' } };
+    afterPayment = { status: 502, headers: { 'X-Payment-Transaction': '0xabc1230000000000000000000000000000000000000000000000000000000000' }, body: { detail: 'Bee upload failed' } };
     const error = await new ProvenanceClient({
       gatewayUrl: 'http://gateway.test',
       payment: { wallet },
@@ -298,11 +298,11 @@ describe('a paid request is never retried (#107)', () => {
     expect(error).toBeInstanceOf(GatewayConnectionError);
     expect((error as GatewayConnectionError).payment).toEqual({
       paymentSent: true,
-      transaction: '0xabc123',
+      transaction: '0xabc1230000000000000000000000000000000000000000000000000000000000',
       idempotencyKey: ANY_KEY,
       stampId: STAMP,
     });
-    expect((error as Error).message).toMatch(/may have been charged; transaction 0xabc123/);
+    expect((error as Error).message).toMatch(/may have been charged; transaction 0xabc1230000000000000000000000000000000000000000000000000000000000/);
   });
 
   it('a timeout after payment produces exactly one payment and an error that says so', async () => {

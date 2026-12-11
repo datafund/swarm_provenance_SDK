@@ -55,6 +55,7 @@ import {
   sha256Hex,
   base64ToBytes,
   capText,
+  KEPT_TEXT_START,
   MAX_ERROR_TEXT,
 } from './utils.js';
 import {
@@ -384,13 +385,9 @@ export class ProvenanceClient {
           error,
         );
       }
-      throw withPayment(
-        new StampError(
-          error.suggestion ? `${error.message}${/[.!?]$/.test(error.message) ? '' : '.'} ${error.suggestion}` : error.message,
-          error.code
-        ),
-        error,
-      );
+      const stampError = withPayment(new StampError(error.message, error.code), error);
+      if (error.suggestion) withSuggestion(stampError, error.suggestion);
+      throw stampError;
     }
 
     const data = await this.readJson<GatewayAcquireStampResponse>(response);
@@ -1147,7 +1144,7 @@ export class ProvenanceClient {
       if (state.paid) {
         e.payment = { paymentSent: true };
         if (idempotencyKey !== undefined) e.payment.idempotencyKey = idempotencyKey;
-        e.message += ' (a payment was sent with this request and may have been charged)';
+        appendNote(e, ' (a payment was sent with this request and may have been charged)');
       }
       return e;
     };
@@ -1248,7 +1245,7 @@ export class ProvenanceClient {
   private withPayment<E extends ProvenanceError>(failure: E, response: Response): E {
     if (this.paidResponses.has(response)) {
       failure.payment = paymentAttempt(response, this.paidResponses.get(response)!, this.paymentPolicy);
-      failure.message += ' (a payment was sent with this request and may have been charged)';
+      appendNote(failure, ' (a payment was sent with this request and may have been charged)');
     }
     return failure;
   }
@@ -1280,6 +1277,8 @@ export class ProvenanceClient {
     let fields: Record<string, unknown> = {};
     /** Transaction named in the body: in `detail`, or top level (the gateway's paid-request crash answer) */
     let bodyTransaction: unknown;
+    /** Where an SDK suffix (price, Retry-After) starts: later notes keep it whole (#216) */
+    let keptFrom: number | undefined;
     const { parsed, body } = await readErrorBody(response);
 
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -1290,7 +1289,8 @@ export class ProvenanceClient {
         fields = data.detail as Record<string, unknown>;
         if (typeof fields['suggestion'] === 'string') suggestion = fields['suggestion'];
       }
-      bodyTransaction = reported(fields['transaction']) ?? reported(data['transaction']);
+      // Only a well-formed hash: the body is untrusted and unbounded (#216)
+      bodyTransaction = transactionHash(fields['transaction']) ?? transactionHash(data['transaction']);
     } else if (response.status === 413) {
       // Not the gateway's JSON 413 (FILE_TOO_LARGE): the proxy in front of it refused the body
       code = 'FILE_TOO_LARGE';
@@ -1305,17 +1305,31 @@ export class ProvenanceClient {
       // The gateway's message is cut to leave room for the price, so the price
       // always shows and the two together stay within the cap
       const suffix = ` (price: ${price})`;
-      message = suffix.length < MAX_ERROR_TEXT ? `${capText(message, MAX_ERROR_TEXT - suffix.length)}${suffix}` : capText(`${message}${suffix}`);
+      if (suffix.length < MAX_ERROR_TEXT) {
+        message = `${capText(message, MAX_ERROR_TEXT - suffix.length)}${suffix}`;
+        keptFrom = message.length - suffix.length;
+      } else {
+        message = capText(`${message}${suffix}`);
+      }
     }
 
     const paid = this.paidResponses.has(response);
     const payment = paid ? paymentAttempt(response, this.paidResponses.get(response)!, this.paymentPolicy) : undefined;
-    if (payment && typeof fields['nonce'] === 'string' && fields['nonce']) payment.nonce = fields['nonce'];
+    if (payment && isBytes32(fields['nonce'])) payment.nonce = fields['nonce'] as string;
     if (payment && !payment.transaction && typeof bodyTransaction === 'string') payment.transaction = bodyTransaction;
 
     const outcome = code === undefined ? undefined : PAYMENT_OUTCOMES[code];
     if (payment && outcome) {
-      const error = new PaymentOutcomeError(`${outcomeMessage(outcome, payment)} Gateway: ${message}`, code!, outcome);
+      // The guidance and the SDK suffix (price) show whole; the gateway's
+      // message before the suffix is cut to fit the cap (#216)
+      const guidance = `${outcomeMessage(outcome, payment)} Gateway: `;
+      const kept = keptFrom === undefined ? '' : message.slice(keptFrom);
+      const gateway = keptFrom === undefined ? message : message.slice(0, keptFrom);
+      const error = new PaymentOutcomeError(
+        `${guidance}${capText(gateway, Math.max(1, MAX_ERROR_TEXT - guidance.length - kept.length))}${kept}`,
+        code!,
+        outcome
+      );
       error.payment = payment;
       if (body !== undefined) error.body = body;
       return error;
@@ -1331,20 +1345,24 @@ export class ProvenanceClient {
         `. The SDK did not retry: the gateway asked to wait ${overlong} s ` +
         `(Retry-After), more than the ${MAX_RETRY_AFTER_S} s it waits. See retryAfterSeconds.`;
       message = `${capText(message.replace(/[.\s]*$/, ''), MAX_ERROR_TEXT - suffix.length)}${suffix}`;
+      keptFrom = message.length - suffix.length;
     }
 
     const error = new GatewayConnectionError(message, response.status, code, suggestion);
+    if (keptFrom !== undefined) KEPT_TEXT_START.set(error, keptFrom);
     if (body !== undefined) error.body = body;
     if (retryAfter !== undefined) error.retryAfterSeconds = retryAfter;
     if (payment) {
       // The request carried a signed payment: say so, with whatever the gateway reported
       error.payment = payment;
-      error.message +=
+      appendNote(
+        error,
         code !== undefined && NOT_CHARGED.has(code)
           ? ' (the gateway did not charge the payment sent with this request)'
           : ` (a payment was sent with this request and may have been charged${
               payment.transaction ? `; transaction ${payment.transaction}` : ''
-            })`;
+            })`
+      );
     }
     return error;
   }
@@ -1535,7 +1553,10 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
   if (!error.payment && error.stampPayment && stampId !== undefined) {
     // The upload paid nothing, but its pool stamp was paid for: reuse it
     const tx = error.stampPayment.transaction ? ` (transaction ${error.stampPayment.transaction})` : '';
-    error.message += `${/[.!?]$/.test(error.message) ? '' : '.'} The pool stamp was paid for${tx}: to use it instead of paying for another, call ${operation} again with stampId "${stampId}"`;
+    appendNote(
+      error,
+      `${/[.!?]$/.test(error.message) ? '' : '.'} The pool stamp was paid for${tx}: to use it instead of paying for another, call ${operation} again with stampId "${stampId}"`
+    );
     return error;
   }
   if (!error.payment || idempotencyKey === undefined) return error;
@@ -1548,21 +1569,115 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
     // valid one. A body that could not be read or is not JSON (a reset, a proxy
     // page) is not the gateway's answer, so the advice below still applies to it.
     const tx = error.payment.transaction;
-    error.message +=
+    appendNote(
+      error,
       `${/[.!?]$/.test(error.message) ? '' : '.'} The gateway itself sent this answer, so calling ${operation} again ` +
-      `with idempotencyKey "${idempotencyKey}" does not return a valid answer. The payment may have been taken: ` +
-      `contact the gateway operator with ${tx ? `transaction ${tx}` : 'the idempotency key'}`;
+        `with idempotencyKey "${idempotencyKey}" does not return a valid answer. The payment may have been taken: ` +
+        `contact the gateway operator with ${tx ? `transaction ${tx}` : 'the idempotency key'}`
+    );
     // A stamp taken from the pool stays usable for another upload. A caller's
     // own stamp is not named: the caller already has it
     if (stampId !== undefined && error.stampId === stampId) {
       const take = error.stampPayment ? 'buying' : 'taking';
-      error.message += `. The pool stamp can still be used: to upload without ${take} another, call ${operation} again with stampId "${stampId}" and a new idempotencyKey`;
+      appendNote(
+        error,
+        `. The pool stamp can still be used: to upload without ${take} another, call ${operation} again with stampId "${stampId}" and a new idempotencyKey`
+      );
     }
     return error;
   }
   const args = stampId === undefined ? `idempotencyKey "${idempotencyKey}"` : `idempotencyKey "${idempotencyKey}" and stampId "${stampId}"`;
-  error.message += `${/[.!?]$/.test(error.message) ? '' : '.'} To retry without paying twice, call ${operation} again with ${args}`;
+  appendNote(error, `${/[.!?]$/.test(error.message) ? '' : '.'} To retry without paying twice, call ${operation} again with ${args}`);
   return error;
+}
+
+/** Longest gateway suggestion kept when a message with payment notes would go over MAX_ERROR_TEXT */
+const MAX_SUGGESTION_TEXT = 1024;
+
+/**
+ * A gateway suggestion that withSuggestion() added after an error's kept text:
+ * where it starts in the message (with its separator), its length there, and
+ * the suggestion itself. appendNote() moves it before the kept text, cut,
+ * when a note does not fit (#216).
+ */
+const SUGGESTION_AFTER_KEPT = new WeakMap<Error, { at: number; length: number; text: string }>();
+
+/**
+ * Add the gateway's suggestion to an error's message (#216). A message that
+ * stays within MAX_ERROR_TEXT reads as before: the message, then the
+ * suggestion. A longer message that has kept text (KEPT_TEXT_START: SDK
+ * suffixes and payment notes) is rebuilt by placeSuggestion(), so the kept
+ * text shows whole.
+ */
+function withSuggestion(error: Error, suggestion: string): void {
+  const start = KEPT_TEXT_START.get(error);
+  const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
+  const message = `${error.message}${separator}${suggestion}`;
+  if (start === undefined) {
+    error.message = message;
+  } else if (message.length <= MAX_ERROR_TEXT) {
+    // As before; a later note that does not fit moves the suggestion (appendNote)
+    SUGGESTION_AFTER_KEPT.set(error, { at: error.message.length, length: separator.length + suggestion.length, text: suggestion });
+    error.message = message;
+  } else {
+    placeSuggestion(error, error.message.slice(0, start), suggestion, error.message.slice(start));
+  }
+}
+
+/**
+ * Set an error's message to `before`, the suggestion and `kept`, within
+ * MAX_ERROR_TEXT (#216). `kept` (SDK suffixes and notes) shows whole. The
+ * suggestion is cut to MAX_SUGGESTION_TEXT characters, or less when `kept`
+ * leaves no room, and `before` is cut to fit. From then on the suggestion is
+ * part of the kept text, so later notes do not cut it again.
+ */
+function placeSuggestion(error: Error, before: string, suggestion: string, kept: string): void {
+  // Room for one character of `before` and a '. ' separator
+  const room = Math.min(MAX_SUGGESTION_TEXT, MAX_ERROR_TEXT - kept.length - 3);
+  const shown = room >= 2 ? capText(suggestion, room) : '';
+  const head = capText(before, Math.max(1, MAX_ERROR_TEXT - (shown ? 2 + shown.length : 0) - kept.length));
+  // A text that ends with punctuation or '…' takes ' ' as the separator
+  const added = shown ? `${/[.!?…]$/.test(head) ? ' ' : '. '}${shown}` : '';
+  error.message = capText(`${head}${added}${kept}`);
+  KEPT_TEXT_START.set(error, head.length);
+}
+
+/**
+ * Append an SDK note (payment flag, retry advice) to an error's message, which
+ * then stays within MAX_ERROR_TEXT (#216). The notes are short and built from
+ * validated values, so they show whole, as do the SDK suffixes before them:
+ * the kept text, from KEPT_TEXT_START. A longer message is cut, with `…`, at
+ * the end of the text before the kept text, and KEPT_TEXT_START moves to the
+ * new start of the kept text. A gateway suggestion that withSuggestion() left
+ * after the kept text is moved before it and cut first (placeSuggestion).
+ * When the kept text alone does not fit (not expected: it is built from
+ * validated, short values), the new note shows whole and the text before it
+ * is cut.
+ */
+function appendNote(error: Error, note: string): void {
+  const start = KEPT_TEXT_START.get(error) ?? error.message.length;
+  KEPT_TEXT_START.set(error, start);
+  const message = `${error.message}${note}`;
+  if (message.length <= MAX_ERROR_TEXT) {
+    error.message = message;
+    return;
+  }
+  const suggestion = SUGGESTION_AFTER_KEPT.get(error);
+  if (suggestion) {
+    SUGGESTION_AFTER_KEPT.delete(error);
+    const kept = message.slice(start, suggestion.at) + message.slice(suggestion.at + suggestion.length);
+    placeSuggestion(error, message.slice(0, start), suggestion.text, kept);
+    return;
+  }
+  const notes = message.slice(start);
+  if (notes.length >= MAX_ERROR_TEXT - 1) {
+    error.message = note.length < MAX_ERROR_TEXT - 1 ? `${capText(error.message, MAX_ERROR_TEXT - note.length)}${note}` : capText(message);
+    KEPT_TEXT_START.set(error, error.message.length - Math.min(note.length, error.message.length));
+    return;
+  }
+  const head = capText(message.slice(0, start), MAX_ERROR_TEXT - notes.length);
+  error.message = `${head}${notes}`;
+  KEPT_TEXT_START.set(error, head.length);
 }
 
 /**
@@ -1747,6 +1862,20 @@ function reported(value: unknown): string | undefined {
   return typeof value === 'string' && value && value !== 'unknown' ? value : undefined;
 }
 
+/** 0x followed by 64 hex characters (any case): a transaction hash, or a bytes32 such as an EIP-3009 nonce */
+function isBytes32(value: unknown): boolean {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value);
+}
+
+/**
+ * A transaction hash the gateway reported, as sent, when well formed; else
+ * undefined (#216). Gateway text reaches error messages and `payment` fields
+ * only this way. The gateway's "unknown" placeholder is not one.
+ */
+function transactionHash(value: unknown): string | undefined {
+  return isBytes32(value) ? (value as string) : undefined;
+}
+
 /**
  * What a paid response says about its payment: the transaction (header, else
  * receipt), network and payer (receipt; network falls back to the signed
@@ -1767,13 +1896,15 @@ function receiptFields(
     return name && !name.includes(':') ? name : undefined;
   };
   const receipt: PaymentReceipt = {};
-  // The gateway sends "unknown" when it has no transaction to name
-  const transaction = reported(response.headers.get('X-Payment-Transaction')) ?? reported(settle?.['transaction']);
+  // Only a well-formed hash, kept as sent (#216): a malformed one (or the
+  // gateway's "unknown") is dropped, and the next source is used
+  const transaction = transactionHash(response.headers.get('X-Payment-Transaction')) ?? transactionHash(settle?.['transaction']);
   if (transaction) receipt.transaction = transaction;
   const network = v1Name(settle?.['network']) ?? v1Name(approved?.network);
   if (network) receipt.network = network;
-  const payer = reported(settle?.['payer']);
-  if (payer) receipt.payer = payer;
+  // Only an address, kept as sent (#216)
+  const payer = settle?.['payer'];
+  if (isAddress(payer)) receipt.payer = payer as string;
   if (approved && /^\d+$/.test(approved.amount)) {
     receipt.amount = approved.amount;
     if (decimals !== undefined) receipt.amountDecimal = formatAtomic(BigInt(approved.amount), decimals);
@@ -1785,7 +1916,7 @@ function receiptFields(
 
 /**
  * Payment details for an error response to a paid request. The transaction is
- * reported whenever the gateway sent one. Network, payer and the signed amount
+ * reported whenever the gateway sent a well-formed one. Network, payer and the signed amount
  * are added only with a decodable receipt header: without one the SDK cannot
  * tell whether, or on what terms, the payment settled.
  */
@@ -1810,6 +1941,9 @@ function paymentAttempt(response: Response, paid: PaidAttempt, policy: PaymentPo
 
 /** Carry the payment flag and the body over when a gateway error is re-thrown as another error type. */
 function withPayment<E extends ProvenanceError>(target: E, source: ProvenanceError): E {
+  // Same message: its kept text starts where the source's does (#216)
+  const notesStart = KEPT_TEXT_START.get(source);
+  if (notesStart !== undefined && target.message === source.message) KEPT_TEXT_START.set(target, notesStart);
   if (source.payment) target.payment = source.payment;
   if (source.body !== undefined) target.body = source.body;
   if (source.retryAfterSeconds !== undefined) target.retryAfterSeconds = source.retryAfterSeconds;

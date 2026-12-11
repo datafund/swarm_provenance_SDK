@@ -15,9 +15,24 @@ the git tags (`v0.1.0` to `v0.6.1`).
   wallet-rejection message. This covers the policy summary, the reasons, the before-signing
   re-check and a signature rejected in the wallet. The refusal text the SDK builds is capped at
   4096 characters; a policy refusal keeps its `Payment refused before signing: ` prefix and the
-  network hint (#226) whole. The note that `upload()` appends about a paid pool stamp is not
-  counted in the cap yet (#216). A 402 with well-formed values gives the same message as before.
+  network hint (#226) whole. A 402 with well-formed values gives the same message as before.
   `error.refusals` is unchanged: it still holds the offered values as received. (#217)
+- A payment's `transaction` is reported only when the gateway's value is `0x` and 64 hex
+  characters, `payer` only when it is an address, and an error's `payment.nonce` only when it
+  is `0x` and 64 hex characters, each kept as sent. This applies to `X-Payment-Transaction`,
+  the receipt header and the error body, in the same order of precedence as before; a
+  malformed value is skipped, so the next source is used. A malformed value is left out of
+  `result.payment`, `stampPayment` and `error.payment`, and no error message shows it: a
+  message that would name the transaction reads as when none is known. An error message that
+  the SDK adds a payment note to (the payment flag, the retry advice, the note about a paid
+  pool stamp, including after a policy refusal) is now at most 4096 characters with its
+  notes: the notes show whole, as do the network hint of a policy refusal, the `(price: …)` of
+  a 402 and the Retry-After note of a 429 before them, and the text before those is cut with
+  `…`. A `PaymentOutcomeError` keeps its guidance and the price whole and cuts the gateway's
+  message. A `StampError` whose message would go over the cap with the gateway's suggestion,
+  or with a note added after it, places the suggestion, cut to 1024 characters, before those
+  parts and the notes. Well-formed
+  values give the same fields and messages as before. (#216)
 
 ## 0.7.1
 

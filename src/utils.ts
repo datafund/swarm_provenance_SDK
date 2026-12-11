@@ -184,6 +184,14 @@ export function ownerProofMessage(stampId: string, timestamp: number): string {
 export const MAX_ERROR_TEXT = 4096;
 
 /**
+ * Where the text the SDK keeps whole starts in an error's message: SDK
+ * suffixes (the network hint, the price, the Retry-After note) and the notes
+ * appended after them (#216). The text before it (the reason, the gateway's
+ * text) is what a cut to MAX_ERROR_TEXT shortens. Not part of the public API.
+ */
+export const KEPT_TEXT_START = new WeakMap<Error, number>();
+
+/**
  * `text` cut to MAX_ERROR_TEXT characters (UTF-16 code units), with an
  * ellipsis when cut. A cut never splits a surrogate pair.
  */
