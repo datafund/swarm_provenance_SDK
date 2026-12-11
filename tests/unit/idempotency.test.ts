@@ -564,16 +564,16 @@ describe('stop codes: never retried, identifiers surfaced', () => {
     paidAnswers = [
       {
         status: 409,
-        headers: { 'X-Payment-Transaction': '0xfeed' },
-        body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid, no result.', transaction: '0xfeed' }),
+        headers: { 'X-Payment-Transaction': '0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed' },
+        body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid, no result.', transaction: '0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed' }),
       },
     ];
     const error = await client().upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
 
     expect(paid()).toHaveLength(1);
     expect((error as PaymentOutcomeError).outcome).toBe('settled_not_delivered');
-    expect((error as PaymentOutcomeError).payment?.transaction).toBe('0xfeed');
-    expect((error as Error).message).toMatch(/was paid \(transaction 0xfeed\).*Contact the gateway operator/);
+    expect((error as PaymentOutcomeError).payment?.transaction).toBe('0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed');
+    expect((error as Error).message).toMatch(/was paid \(transaction 0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed\).*Contact the gateway operator/);
   });
 
   // The README's position: "refunds should not be expected". The SDK's own
@@ -582,8 +582,8 @@ describe('stop codes: never retried, identifiers surfaced', () => {
     paidAnswers = [
       {
         status: 409,
-        headers: { 'X-Payment-Transaction': '0xfeed' },
-        body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid, no result.', transaction: '0xfeed' }),
+        headers: { 'X-Payment-Transaction': '0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed' },
+        body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid, no result.', transaction: '0xfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed' }),
       },
     ];
     const error = await client().upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
@@ -632,25 +632,25 @@ describe('stop codes: never retried, identifiers surfaced', () => {
 
   it('SETTLED_PENDING takes the transaction from the body when the header is missing', async () => {
     paidAnswers = [
-      { status: 409, body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid.', transaction: '0xbeef' }) },
+      { status: 409, body: envelope({ code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid.', transaction: '0xbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef' }) },
     ];
     const error = await client().upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
-    expect((error as PaymentOutcomeError).payment?.transaction).toBe('0xbeef');
+    expect((error as PaymentOutcomeError).payment?.transaction).toBe('0xbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef');
   });
 
   it('DELIVERED_NOT_STORED says the operation succeeded, not that it failed', async () => {
     paidAnswers = [
       {
         status: 409,
-        headers: { 'X-Payment-Transaction': '0xd00d' },
-        body: envelope({ code: 'IDEMPOTENCY_KEY_DELIVERED_NOT_STORED', message: 'Delivered.', transaction: '0xd00d' }),
+        headers: { 'X-Payment-Transaction': '0xd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00d' },
+        body: envelope({ code: 'IDEMPOTENCY_KEY_DELIVERED_NOT_STORED', message: 'Delivered.', transaction: '0xd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00d' }),
       },
     ];
     const error = await client().upload('hello', { stampId: STAMP }).catch((e: unknown) => e);
 
     expect(paid()).toHaveLength(1);
     expect((error as PaymentOutcomeError).outcome).toBe('delivered');
-    expect((error as Error).message).toMatch(/succeeded and was paid once \(transaction 0xd00d\)/);
+    expect((error as Error).message).toMatch(/succeeded and was paid once \(transaction 0xd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00dd00d\)/);
     expect((error as Error).message).toMatch(/Do not pay for it again/);
   });
 

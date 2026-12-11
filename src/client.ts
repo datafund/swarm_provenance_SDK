@@ -1147,7 +1147,7 @@ export class ProvenanceClient {
       if (state.paid) {
         e.payment = { paymentSent: true };
         if (idempotencyKey !== undefined) e.payment.idempotencyKey = idempotencyKey;
-        e.message += ' (a payment was sent with this request and may have been charged)';
+        appendNote(e, ' (a payment was sent with this request and may have been charged)');
       }
       return e;
     };
@@ -1248,7 +1248,7 @@ export class ProvenanceClient {
   private withPayment<E extends ProvenanceError>(failure: E, response: Response): E {
     if (this.paidResponses.has(response)) {
       failure.payment = paymentAttempt(response, this.paidResponses.get(response)!, this.paymentPolicy);
-      failure.message += ' (a payment was sent with this request and may have been charged)';
+      appendNote(failure, ' (a payment was sent with this request and may have been charged)');
     }
     return failure;
   }
@@ -1290,7 +1290,8 @@ export class ProvenanceClient {
         fields = data.detail as Record<string, unknown>;
         if (typeof fields['suggestion'] === 'string') suggestion = fields['suggestion'];
       }
-      bodyTransaction = reported(fields['transaction']) ?? reported(data['transaction']);
+      // Only a well-formed hash: the body is untrusted and unbounded (#216)
+      bodyTransaction = transactionHash(fields['transaction']) ?? transactionHash(data['transaction']);
     } else if (response.status === 413) {
       // Not the gateway's JSON 413 (FILE_TOO_LARGE): the proxy in front of it refused the body
       code = 'FILE_TOO_LARGE';
@@ -1310,12 +1311,14 @@ export class ProvenanceClient {
 
     const paid = this.paidResponses.has(response);
     const payment = paid ? paymentAttempt(response, this.paidResponses.get(response)!, this.paymentPolicy) : undefined;
-    if (payment && typeof fields['nonce'] === 'string' && fields['nonce']) payment.nonce = fields['nonce'];
+    if (payment && isBytes32(fields['nonce'])) payment.nonce = fields['nonce'] as string;
     if (payment && !payment.transaction && typeof bodyTransaction === 'string') payment.transaction = bodyTransaction;
 
     const outcome = code === undefined ? undefined : PAYMENT_OUTCOMES[code];
     if (payment && outcome) {
-      const error = new PaymentOutcomeError(`${outcomeMessage(outcome, payment)} Gateway: ${message}`, code!, outcome);
+      // The guidance shows whole; the gateway's message is cut to fit the cap (#216)
+      const guidance = `${outcomeMessage(outcome, payment)} Gateway: `;
+      const error = new PaymentOutcomeError(`${guidance}${capText(message, MAX_ERROR_TEXT - guidance.length)}`, code!, outcome);
       error.payment = payment;
       if (body !== undefined) error.body = body;
       return error;
@@ -1339,12 +1342,14 @@ export class ProvenanceClient {
     if (payment) {
       // The request carried a signed payment: say so, with whatever the gateway reported
       error.payment = payment;
-      error.message +=
+      appendNote(
+        error,
         code !== undefined && NOT_CHARGED.has(code)
           ? ' (the gateway did not charge the payment sent with this request)'
           : ` (a payment was sent with this request and may have been charged${
               payment.transaction ? `; transaction ${payment.transaction}` : ''
-            })`;
+            })`
+      );
     }
     return error;
   }
@@ -1535,7 +1540,10 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
   if (!error.payment && error.stampPayment && stampId !== undefined) {
     // The upload paid nothing, but its pool stamp was paid for: reuse it
     const tx = error.stampPayment.transaction ? ` (transaction ${error.stampPayment.transaction})` : '';
-    error.message += `${/[.!?]$/.test(error.message) ? '' : '.'} The pool stamp was paid for${tx}: to use it instead of paying for another, call ${operation} again with stampId "${stampId}"`;
+    appendNote(
+      error,
+      `${/[.!?]$/.test(error.message) ? '' : '.'} The pool stamp was paid for${tx}: to use it instead of paying for another, call ${operation} again with stampId "${stampId}"`
+    );
     return error;
   }
   if (!error.payment || idempotencyKey === undefined) return error;
@@ -1548,21 +1556,59 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
     // valid one. A body that could not be read or is not JSON (a reset, a proxy
     // page) is not the gateway's answer, so the advice below still applies to it.
     const tx = error.payment.transaction;
-    error.message +=
+    appendNote(
+      error,
       `${/[.!?]$/.test(error.message) ? '' : '.'} The gateway itself sent this answer, so calling ${operation} again ` +
-      `with idempotencyKey "${idempotencyKey}" does not return a valid answer. The payment may have been taken: ` +
-      `contact the gateway operator with ${tx ? `transaction ${tx}` : 'the idempotency key'}`;
+        `with idempotencyKey "${idempotencyKey}" does not return a valid answer. The payment may have been taken: ` +
+        `contact the gateway operator with ${tx ? `transaction ${tx}` : 'the idempotency key'}`
+    );
     // A stamp taken from the pool stays usable for another upload. A caller's
     // own stamp is not named: the caller already has it
     if (stampId !== undefined && error.stampId === stampId) {
       const take = error.stampPayment ? 'buying' : 'taking';
-      error.message += `. The pool stamp can still be used: to upload without ${take} another, call ${operation} again with stampId "${stampId}" and a new idempotencyKey`;
+      appendNote(
+        error,
+        `. The pool stamp can still be used: to upload without ${take} another, call ${operation} again with stampId "${stampId}" and a new idempotencyKey`
+      );
     }
     return error;
   }
   const args = stampId === undefined ? `idempotencyKey "${idempotencyKey}"` : `idempotencyKey "${idempotencyKey}" and stampId "${stampId}"`;
-  error.message += `${/[.!?]$/.test(error.message) ? '' : '.'} To retry without paying twice, call ${operation} again with ${args}`;
+  appendNote(error, `${/[.!?]$/.test(error.message) ? '' : '.'} To retry without paying twice, call ${operation} again with ${args}`);
   return error;
+}
+
+/**
+ * Where the SDK's notes start in an error's message: its length before the
+ * first appendNote(). The text before it (the reason, the gateway's text) is
+ * what a cut shortens (#216).
+ */
+const NOTES_START = new WeakMap<Error, number>();
+
+/**
+ * Append an SDK note (payment flag, retry advice) to an error's message, which
+ * then stays within MAX_ERROR_TEXT (#216). The notes are short and built from
+ * validated values, so they show whole: a longer message is cut, with `…`, at
+ * the end of the text before the first note. Notes that alone do not fit
+ * (not expected) cut the whole message.
+ */
+function appendNote(error: Error, note: string): void {
+  const start = NOTES_START.get(error) ?? error.message.length;
+  NOTES_START.set(error, start);
+  const message = `${error.message}${note}`;
+  if (message.length <= MAX_ERROR_TEXT) {
+    error.message = message;
+    return;
+  }
+  const notes = message.slice(start);
+  if (notes.length >= MAX_ERROR_TEXT - 1) {
+    error.message = capText(message);
+    NOTES_START.set(error, error.message.length);
+    return;
+  }
+  const head = capText(message.slice(0, start), MAX_ERROR_TEXT - notes.length);
+  error.message = `${head}${notes}`;
+  NOTES_START.set(error, head.length);
 }
 
 /**
@@ -1747,6 +1793,20 @@ function reported(value: unknown): string | undefined {
   return typeof value === 'string' && value && value !== 'unknown' ? value : undefined;
 }
 
+/** 0x followed by 64 hex characters (any case): a transaction hash, or a bytes32 such as an EIP-3009 nonce */
+function isBytes32(value: unknown): boolean {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value);
+}
+
+/**
+ * A transaction hash the gateway reported, as sent, when well formed; else
+ * undefined (#216). Gateway text reaches error messages and `payment` fields
+ * only this way. The gateway's "unknown" placeholder is not one.
+ */
+function transactionHash(value: unknown): string | undefined {
+  return isBytes32(value) ? (value as string) : undefined;
+}
+
 /**
  * What a paid response says about its payment: the transaction (header, else
  * receipt), network and payer (receipt; network falls back to the signed
@@ -1767,13 +1827,15 @@ function receiptFields(
     return name && !name.includes(':') ? name : undefined;
   };
   const receipt: PaymentReceipt = {};
-  // The gateway sends "unknown" when it has no transaction to name
-  const transaction = reported(response.headers.get('X-Payment-Transaction')) ?? reported(settle?.['transaction']);
+  // Only a well-formed hash, kept as sent (#216): a malformed one (or the
+  // gateway's "unknown") is dropped, and the next source is used
+  const transaction = transactionHash(response.headers.get('X-Payment-Transaction')) ?? transactionHash(settle?.['transaction']);
   if (transaction) receipt.transaction = transaction;
   const network = v1Name(settle?.['network']) ?? v1Name(approved?.network);
   if (network) receipt.network = network;
-  const payer = reported(settle?.['payer']);
-  if (payer) receipt.payer = payer;
+  // Only an address, kept as sent (#216)
+  const payer = settle?.['payer'];
+  if (isAddress(payer)) receipt.payer = payer as string;
   if (approved && /^\d+$/.test(approved.amount)) {
     receipt.amount = approved.amount;
     if (decimals !== undefined) receipt.amountDecimal = formatAtomic(BigInt(approved.amount), decimals);
@@ -1785,7 +1847,7 @@ function receiptFields(
 
 /**
  * Payment details for an error response to a paid request. The transaction is
- * reported whenever the gateway sent one. Network, payer and the signed amount
+ * reported whenever the gateway sent a well-formed one. Network, payer and the signed amount
  * are added only with a decodable receipt header: without one the SDK cannot
  * tell whether, or on what terms, the payment settled.
  */
@@ -1810,6 +1872,9 @@ function paymentAttempt(response: Response, paid: PaidAttempt, policy: PaymentPo
 
 /** Carry the payment flag and the body over when a gateway error is re-thrown as another error type. */
 function withPayment<E extends ProvenanceError>(target: E, source: ProvenanceError): E {
+  // Same message: its notes start where the source's do (#216)
+  const notesStart = NOTES_START.get(source);
+  if (notesStart !== undefined && target.message === source.message) NOTES_START.set(target, notesStart);
   if (source.payment) target.payment = source.payment;
   if (source.body !== undefined) target.body = source.body;
   if (source.retryAfterSeconds !== undefined) target.retryAfterSeconds = source.retryAfterSeconds;
