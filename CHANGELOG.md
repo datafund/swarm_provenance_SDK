@@ -26,10 +26,12 @@ the git tags (`v0.1.0` to `v0.6.1`).
   message that would name the transaction reads as when none is known. An error message that
   the SDK adds a payment note to (the payment flag, the retry advice, the note about a paid
   pool stamp, including after a policy refusal) is now at most 4096 characters with its
-  notes: the notes show whole, and the text before them is cut with `…`. A
+  notes: the notes show whole, as do the network hint of a policy refusal, the `(price: …)` of
+  a 402 and the Retry-After note of a 429 before them, and the text before those is cut with
+  `…`. A
   `PaymentOutcomeError` keeps its guidance whole and cuts the gateway's message. A
   `StampError` whose message would go over the cap with the gateway's suggestion places the
-  suggestion, cut to 1024 characters, before the notes. Well-formed
+  suggestion, cut to 1024 characters, before those parts and the notes. Well-formed
   values give the same fields and messages as before. (#216)
 
 ## 0.7.1

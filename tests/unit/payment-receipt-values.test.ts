@@ -312,12 +312,52 @@ describe('the paid pool stamp note on a refused upload (#216, review of #255)', 
     offers[UPLOAD] = { detail: { x402Version: 1, error: 'Payment required', accepts: Array.from({ length: 200 }, () => v1Option('10000', 'base')) } };
     poolPaid = true;
     answers[ACQUIRE] = { status: 200, headers: settled(TX_POOL) };
+    // The #226 network hint, as the same refusal without a pool stamp shows it
+    const alone = (await fail(client().upload('hello', { stampId: STAMP }))).message;
+    const hint = alone.slice(alone.indexOf(`. This gateway asks for payment on 'base'`));
+    expect(hint.length).toBeGreaterThan(200);
     const error = await fail(client({ payment: { wallet, payForPool: true } }).upload('hello'));
     expect(error).toBeInstanceOf(PaymentRefusedError);
-    expect(error.message.length).toBeLessThanOrEqual(MAX_ERROR_TEXT);
+    expect(error.message.length).toBe(MAX_ERROR_TEXT);
     expect(error.message.startsWith('Payment refused before signing: ')).toBe(true);
+    // The hint and the note show whole; the summary before them is cut
     expect(error.message.endsWith(
-      `The pool stamp was paid for (transaction ${TX_POOL}): to use it instead of paying for another, call upload() again with stampId "${POOL_STAMP}"`
+      `…${hint} The pool stamp was paid for (transaction ${TX_POOL}): to use it instead of paying for another, call upload() again with stampId "${POOL_STAMP}"`
+    )).toBe(true);
+  });
+});
+
+describe('a paid 402 with a long gateway message keeps the price whole (#216, review of #258)', () => {
+  const PRICE = ' (price: 0.01 USDC on base-sepolia)';
+  const LONG_ERROR = 'Payment invalid. ' + 'e'.repeat(6000);
+  const paid402 = (extra: Record<string, unknown> = {}): Answer => ({
+    status: 402,
+    headers: { 'X-Payment-Transaction': TX_POOL },
+    body: { detail: { x402Version: 1, error: LONG_ERROR, accepts: [v1Option()], ...extra } },
+  });
+
+  it('upload(): the price, the payment note and the retry advice show whole', async () => {
+    answers[UPLOAD] = paid402();
+    const error = await fail(client().upload('hello', { stampId: STAMP, idempotencyKey: KEY }));
+    expect(error.payment?.transaction).toBe(TX_POOL);
+    expect(error.message.length).toBe(MAX_ERROR_TEXT);
+    expect(error.message.startsWith('Payment invalid. eee')).toBe(true);
+    expect(error.message.endsWith(
+      `e…${PRICE} (a payment was sent with this request and may have been charged; transaction ${TX_POOL}). ` +
+        `To retry without paying twice, call upload() again with idempotencyKey "${KEY}" and stampId "${STAMP}"`
+    )).toBe(true);
+  });
+
+  it('acquireStamp() with a suggestion: the price, the suggestion, the payment note and the retry advice show whole', async () => {
+    poolPaid = true;
+    answers[ACQUIRE] = paid402({ suggestion: 'Try later.' });
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.payment?.transaction).toBe(TX_POOL);
+    expect(error.message.length).toBe(MAX_ERROR_TEXT);
+    expect(error.message.startsWith('Payment invalid. eee')).toBe(true);
+    expect(error.message.endsWith(
+      `e… Try later.${PRICE} (a payment was sent with this request and may have been charged; transaction ${TX_POOL}). ` +
+        `To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`
     )).toBe(true);
   });
 });
@@ -338,7 +378,7 @@ describe('a paid pool error with a gateway suggestion (#216, review of #258)', (
     expect(error.message.length).toBe(MAX_ERROR_TEXT);
     expect(error.message.startsWith('Gateway says no. zzz')).toBe(true);
     expect(error.message.endsWith(
-      `z…. Try later.${NOTE}. To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`
+      `z… Try later.${NOTE}. To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`
     )).toBe(true);
   });
 

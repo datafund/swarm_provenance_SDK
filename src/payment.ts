@@ -1,6 +1,6 @@
 import type { PaymentRequest, PaymentWallet, X402PaymentConfig } from './types.js';
 import { PaymentConfigurationError, PaymentRefusedError } from './errors.js';
-import { isAddress, base64ToBytes, bytesToBase64, capText, MAX_ERROR_TEXT } from './utils.js';
+import { isAddress, base64ToBytes, bytesToBase64, capText, KEPT_TEXT_START, MAX_ERROR_TEXT } from './utils.js';
 
 /**
  * The networks the SDK knows, one record each: the x402 v1 name, the v2
@@ -701,7 +701,11 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
       .join(' | ');
     const hint = networkMismatchHint(refusals, policy);
     // Only validated gateway values, capped with the hint kept whole (#217)
-    throw new PaymentRefusedError(refusedMessage(summary || 'no payment options offered', hint ? `. ${hint}` : ''), refusals);
+    const suffix = hint ? `. ${hint}` : '';
+    const refused = new PaymentRefusedError(refusedMessage(summary || 'no payment options offered', suffix), refusals);
+    // A note appended later keeps the hint whole too (#216)
+    if (suffix) KEPT_TEXT_START.set(refused, refused.message.length - suffix.length);
+    throw refused;
   }
 
   // Only the approved option reaches the library, so it cannot select another

@@ -55,6 +55,7 @@ import {
   sha256Hex,
   base64ToBytes,
   capText,
+  KEPT_TEXT_START,
   MAX_ERROR_TEXT,
 } from './utils.js';
 import {
@@ -1276,6 +1277,8 @@ export class ProvenanceClient {
     let fields: Record<string, unknown> = {};
     /** Transaction named in the body: in `detail`, or top level (the gateway's paid-request crash answer) */
     let bodyTransaction: unknown;
+    /** Where an SDK suffix (price, Retry-After) starts: later notes keep it whole (#216) */
+    let keptFrom: number | undefined;
     const { parsed, body } = await readErrorBody(response);
 
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -1302,7 +1305,12 @@ export class ProvenanceClient {
       // The gateway's message is cut to leave room for the price, so the price
       // always shows and the two together stay within the cap
       const suffix = ` (price: ${price})`;
-      message = suffix.length < MAX_ERROR_TEXT ? `${capText(message, MAX_ERROR_TEXT - suffix.length)}${suffix}` : capText(`${message}${suffix}`);
+      if (suffix.length < MAX_ERROR_TEXT) {
+        message = `${capText(message, MAX_ERROR_TEXT - suffix.length)}${suffix}`;
+        keptFrom = message.length - suffix.length;
+      } else {
+        message = capText(`${message}${suffix}`);
+      }
     }
 
     const paid = this.paidResponses.has(response);
@@ -1330,9 +1338,11 @@ export class ProvenanceClient {
         `. The SDK did not retry: the gateway asked to wait ${overlong} s ` +
         `(Retry-After), more than the ${MAX_RETRY_AFTER_S} s it waits. See retryAfterSeconds.`;
       message = `${capText(message.replace(/[.\s]*$/, ''), MAX_ERROR_TEXT - suffix.length)}${suffix}`;
+      keptFrom = message.length - suffix.length;
     }
 
     const error = new GatewayConnectionError(message, response.status, code, suggestion);
+    if (keptFrom !== undefined) KEPT_TEXT_START.set(error, keptFrom);
     if (body !== undefined) error.body = body;
     if (retryAfter !== undefined) error.retryAfterSeconds = retryAfter;
     if (payment) {
@@ -1580,13 +1590,13 @@ const MAX_SUGGESTION_TEXT = 1024;
 /**
  * Add the gateway's suggestion to an error's message (#216). A message that
  * stays within MAX_ERROR_TEXT reads as before: the message, then the
- * suggestion. A longer message that has payment notes is rebuilt so the notes
- * show whole: the text before the notes is cut, and the suggestion, cut to
- * MAX_SUGGESTION_TEXT characters, goes before the notes and is kept whole by
- * later notes.
+ * suggestion. A longer message that has kept text (KEPT_TEXT_START: SDK
+ * suffixes and payment notes) is rebuilt so that text shows whole: the text
+ * before it is cut, and the suggestion, cut to MAX_SUGGESTION_TEXT
+ * characters, goes before it and is kept whole by later notes.
  */
 function withSuggestion(error: Error, suggestion: string): void {
-  const start = NOTES_START.get(error);
+  const start = KEPT_TEXT_START.get(error);
   const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
   const message = `${error.message}${separator}${suggestion}`;
   if (start === undefined || message.length <= MAX_ERROR_TEXT) {
@@ -1594,30 +1604,24 @@ function withSuggestion(error: Error, suggestion: string): void {
     return;
   }
   const notes = error.message.slice(start);
-  const before = error.message.slice(0, start);
-  const added = `${/[.!?]$/.test(before) ? ' ' : '. '}${capText(suggestion, MAX_SUGGESTION_TEXT)}`;
-  const head = capText(before, Math.max(1, MAX_ERROR_TEXT - added.length - notes.length));
-  error.message = capText(`${head}${added}${notes}`);
-  NOTES_START.set(error, head.length);
+  const shown = capText(suggestion, MAX_SUGGESTION_TEXT);
+  // Room for a '. ' separator; a text that ends with punctuation or '…' takes ' '
+  const head = capText(error.message.slice(0, start), Math.max(1, MAX_ERROR_TEXT - 2 - shown.length - notes.length));
+  error.message = capText(`${head}${/[.!?…]$/.test(head) ? ' ' : '. '}${shown}${notes}`);
+  KEPT_TEXT_START.set(error, head.length);
 }
-
-/**
- * Where the SDK's notes start in an error's message: its length before the
- * first appendNote(). The text before it (the reason, the gateway's text) is
- * what a cut shortens (#216).
- */
-const NOTES_START = new WeakMap<Error, number>();
 
 /**
  * Append an SDK note (payment flag, retry advice) to an error's message, which
  * then stays within MAX_ERROR_TEXT (#216). The notes are short and built from
- * validated values, so they show whole: a longer message is cut, with `…`, at
- * the end of the text before the first note. When the notes alone do not
+ * validated values, so they show whole, as do the SDK suffixes before them
+ * (KEPT_TEXT_START): a longer message is cut, with `…`, at the end of the text
+ * before them. When the notes alone do not
  * fit (not expected), the new note shows whole and the text before it is cut.
  */
 function appendNote(error: Error, note: string): void {
-  const start = NOTES_START.get(error) ?? error.message.length;
-  NOTES_START.set(error, start);
+  const start = KEPT_TEXT_START.get(error) ?? error.message.length;
+  KEPT_TEXT_START.set(error, start);
   const message = `${error.message}${note}`;
   if (message.length <= MAX_ERROR_TEXT) {
     error.message = message;
@@ -1627,12 +1631,12 @@ function appendNote(error: Error, note: string): void {
   if (notes.length >= MAX_ERROR_TEXT - 1) {
     // Not expected: the new note shows whole, the text before it is cut
     error.message = note.length < MAX_ERROR_TEXT - 1 ? `${capText(error.message, MAX_ERROR_TEXT - note.length)}${note}` : capText(message);
-    NOTES_START.set(error, error.message.length - Math.min(note.length, error.message.length));
+    KEPT_TEXT_START.set(error, error.message.length - Math.min(note.length, error.message.length));
     return;
   }
   const head = capText(message.slice(0, start), MAX_ERROR_TEXT - notes.length);
   error.message = `${head}${notes}`;
-  NOTES_START.set(error, head.length);
+  KEPT_TEXT_START.set(error, head.length);
 }
 
 /**
@@ -1896,9 +1900,9 @@ function paymentAttempt(response: Response, paid: PaidAttempt, policy: PaymentPo
 
 /** Carry the payment flag and the body over when a gateway error is re-thrown as another error type. */
 function withPayment<E extends ProvenanceError>(target: E, source: ProvenanceError): E {
-  // Same message: its notes start where the source's do (#216)
-  const notesStart = NOTES_START.get(source);
-  if (notesStart !== undefined && target.message === source.message) NOTES_START.set(target, notesStart);
+  // Same message: its kept text starts where the source's does (#216)
+  const notesStart = KEPT_TEXT_START.get(source);
+  if (notesStart !== undefined && target.message === source.message) KEPT_TEXT_START.set(target, notesStart);
   if (source.payment) target.payment = source.payment;
   if (source.body !== undefined) target.body = source.body;
   if (source.retryAfterSeconds !== undefined) target.retryAfterSeconds = source.retryAfterSeconds;

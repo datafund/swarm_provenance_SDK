@@ -691,11 +691,12 @@ names the idempotency key instead of a transaction.
 
 An error message that the SDK adds a payment note to (the payment flag, the retry advice, the
 note about a paid pool stamp) is at most 4096 characters with its notes (#216). The notes show
-whole; a longer message is cut, with `…`, at the end of the text before the first note, so it
-keeps its start. A `PaymentOutcomeError` keeps its guidance whole, and the gateway's message
+whole, and so do the parts the SDK adds before them: the network hint of a policy refusal, the
+`(price: …)` of a 402 and the Retry-After note of a 429. A longer message is cut, with `…`, at
+the end of the text before those parts, so it keeps its start. A `PaymentOutcomeError` keeps its guidance whole, and the gateway's message
 after `Gateway: ` is cut to fit. A `StampError` adds the gateway's `detail.suggestion` after
 the message, as before, when the result fits. When it does not fit, the suggestion is cut to
-1024 characters and placed before the notes, and the text before it is cut.
+1024 characters and placed before those parts and the notes, and the text before it is cut.
 
 A failed request that carried a payment is not retried automatically. The one exception is a
 paid write answered with `IDEMPOTENCY_KEY_IN_PROGRESS` or `IDEMPOTENCY_UNAVAILABLE`, which is
@@ -775,8 +776,8 @@ text is cut with `…` before the network hint, so the message starts with
 `Payment refused before signing: ` and keeps the hint whole. The wallet-rejection message is
 capped the same way but has its own prefix, `Payment refused: `, as does the message for a 402
 with no readable requirements. A note that `upload()` appends afterwards, saying that the pool
-stamp was paid for, is counted in the cap (#216): the note shows whole, and the refusal text
-before it is cut to make room. The note names the stamp's transaction only when it is `0x` and
+stamp was paid for, is counted in the cap (#216): the note and the network hint show whole, and
+the refusal text before them is cut to make room. The note names the stamp's transaction only when it is `0x` and
 64 hex characters.
 
 `error.refusals[].request` holds the gateway's offered values as received, not validated, and
