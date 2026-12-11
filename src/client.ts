@@ -1320,9 +1320,16 @@ export class ProvenanceClient {
 
     const outcome = code === undefined ? undefined : PAYMENT_OUTCOMES[code];
     if (payment && outcome) {
-      // The guidance shows whole; the gateway's message is cut to fit the cap (#216)
+      // The guidance and the SDK suffix (price) show whole; the gateway's
+      // message before the suffix is cut to fit the cap (#216)
       const guidance = `${outcomeMessage(outcome, payment)} Gateway: `;
-      const error = new PaymentOutcomeError(`${guidance}${capText(message, MAX_ERROR_TEXT - guidance.length)}`, code!, outcome);
+      const kept = keptFrom === undefined ? '' : message.slice(keptFrom);
+      const gateway = keptFrom === undefined ? message : message.slice(0, keptFrom);
+      const error = new PaymentOutcomeError(
+        `${guidance}${capText(gateway, Math.max(1, MAX_ERROR_TEXT - guidance.length - kept.length))}${kept}`,
+        code!,
+        outcome
+      );
       error.payment = payment;
       if (body !== undefined) error.body = body;
       return error;
@@ -1588,36 +1595,64 @@ function withRetryHint(error: unknown, operation: string, idempotencyKey: string
 const MAX_SUGGESTION_TEXT = 1024;
 
 /**
+ * A gateway suggestion that withSuggestion() added after an error's kept text:
+ * where it starts in the message (with its separator), its length there, and
+ * the suggestion itself. appendNote() moves it before the kept text, cut,
+ * when a note does not fit (#216).
+ */
+const SUGGESTION_AFTER_KEPT = new WeakMap<Error, { at: number; length: number; text: string }>();
+
+/**
  * Add the gateway's suggestion to an error's message (#216). A message that
  * stays within MAX_ERROR_TEXT reads as before: the message, then the
  * suggestion. A longer message that has kept text (KEPT_TEXT_START: SDK
- * suffixes and payment notes) is rebuilt so that text shows whole: the text
- * before it is cut, and the suggestion, cut to MAX_SUGGESTION_TEXT
- * characters, goes before it and is kept whole by later notes.
+ * suffixes and payment notes) is rebuilt by placeSuggestion(), so the kept
+ * text shows whole.
  */
 function withSuggestion(error: Error, suggestion: string): void {
   const start = KEPT_TEXT_START.get(error);
   const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
   const message = `${error.message}${separator}${suggestion}`;
-  if (start === undefined || message.length <= MAX_ERROR_TEXT) {
+  if (start === undefined) {
     error.message = message;
-    return;
+  } else if (message.length <= MAX_ERROR_TEXT) {
+    // As before; a later note that does not fit moves the suggestion (appendNote)
+    SUGGESTION_AFTER_KEPT.set(error, { at: error.message.length, length: separator.length + suggestion.length, text: suggestion });
+    error.message = message;
+  } else {
+    placeSuggestion(error, error.message.slice(0, start), suggestion, error.message.slice(start));
   }
-  const notes = error.message.slice(start);
-  const shown = capText(suggestion, MAX_SUGGESTION_TEXT);
-  // Room for a '. ' separator; a text that ends with punctuation or '…' takes ' '
-  const head = capText(error.message.slice(0, start), Math.max(1, MAX_ERROR_TEXT - 2 - shown.length - notes.length));
-  error.message = capText(`${head}${/[.!?…]$/.test(head) ? ' ' : '. '}${shown}${notes}`);
+}
+
+/**
+ * Set an error's message to `before`, the suggestion and `kept`, within
+ * MAX_ERROR_TEXT (#216). `kept` (SDK suffixes and notes) shows whole. The
+ * suggestion is cut to MAX_SUGGESTION_TEXT characters, or less when `kept`
+ * leaves no room, and `before` is cut to fit. From then on the suggestion is
+ * part of the kept text, so later notes do not cut it again.
+ */
+function placeSuggestion(error: Error, before: string, suggestion: string, kept: string): void {
+  // Room for one character of `before` and a '. ' separator
+  const room = Math.min(MAX_SUGGESTION_TEXT, MAX_ERROR_TEXT - kept.length - 3);
+  const shown = room >= 2 ? capText(suggestion, room) : '';
+  const head = capText(before, Math.max(1, MAX_ERROR_TEXT - (shown ? 2 + shown.length : 0) - kept.length));
+  // A text that ends with punctuation or '…' takes ' ' as the separator
+  const added = shown ? `${/[.!?…]$/.test(head) ? ' ' : '. '}${shown}` : '';
+  error.message = capText(`${head}${added}${kept}`);
   KEPT_TEXT_START.set(error, head.length);
 }
 
 /**
  * Append an SDK note (payment flag, retry advice) to an error's message, which
  * then stays within MAX_ERROR_TEXT (#216). The notes are short and built from
- * validated values, so they show whole, as do the SDK suffixes before them
- * (KEPT_TEXT_START): a longer message is cut, with `…`, at the end of the text
- * before them. When the notes alone do not
- * fit (not expected), the new note shows whole and the text before it is cut.
+ * validated values, so they show whole, as do the SDK suffixes before them:
+ * the kept text, from KEPT_TEXT_START. A longer message is cut, with `…`, at
+ * the end of the text before the kept text, and KEPT_TEXT_START moves to the
+ * new start of the kept text. A gateway suggestion that withSuggestion() left
+ * after the kept text is moved before it and cut first (placeSuggestion).
+ * When the kept text alone does not fit (not expected: it is built from
+ * validated, short values), the new note shows whole and the text before it
+ * is cut.
  */
 function appendNote(error: Error, note: string): void {
   const start = KEPT_TEXT_START.get(error) ?? error.message.length;
@@ -1627,9 +1662,15 @@ function appendNote(error: Error, note: string): void {
     error.message = message;
     return;
   }
+  const suggestion = SUGGESTION_AFTER_KEPT.get(error);
+  if (suggestion) {
+    SUGGESTION_AFTER_KEPT.delete(error);
+    const kept = message.slice(start, suggestion.at) + message.slice(suggestion.at + suggestion.length);
+    placeSuggestion(error, message.slice(0, start), suggestion.text, kept);
+    return;
+  }
   const notes = message.slice(start);
   if (notes.length >= MAX_ERROR_TEXT - 1) {
-    // Not expected: the new note shows whole, the text before it is cut
     error.message = note.length < MAX_ERROR_TEXT - 1 ? `${capText(error.message, MAX_ERROR_TEXT - note.length)}${note}` : capText(message);
     KEPT_TEXT_START.set(error, error.message.length - Math.min(note.length, error.message.length));
     return;

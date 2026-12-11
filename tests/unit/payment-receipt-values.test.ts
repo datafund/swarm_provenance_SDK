@@ -362,6 +362,52 @@ describe('a paid 402 with a long gateway message keeps the price whole (#216, re
   });
 });
 
+describe('a paid 402 stop code keeps the price whole (#216, review of #258)', () => {
+  it('IDEMPOTENCY_KEY_SETTLED_PENDING on a 402 with a 7000-character message: the guidance and the price show whole', async () => {
+    answers[UPLOAD] = {
+      status: 402,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: { x402Version: 1, code: 'IDEMPOTENCY_KEY_SETTLED_PENDING', message: 'Paid. ' + 'p'.repeat(7000), accepts: [v1Option()] },
+    };
+    const error = await fail(client().upload('hello', { stampId: STAMP, idempotencyKey: KEY }));
+    expect(error).toBeInstanceOf(PaymentOutcomeError);
+    expect(error.message.length).toBe(MAX_ERROR_TEXT);
+    expect(error.message.startsWith(
+      `The first attempt was paid (transaction ${TX_POOL}) but its result is not available. Contact the gateway operator for the result; refunds should not be expected. Gateway: Paid. ppp`
+    )).toBe(true);
+    expect(error.message.endsWith('p… (price: 0.01 USDC on base-sepolia)')).toBe(true);
+  });
+});
+
+describe('a suggestion that fits until the retry advice is added (#216, review of #258)', () => {
+  const NOTE = ` (a payment was sent with this request and may have been charged; transaction ${TX_POOL})`;
+  const ADVICE = `. To retry without paying twice, call acquireStamp() again with idempotencyKey "${KEY}"`;
+
+  it('a short message and a 3900-character suggestion: the suggestion is cut and moved before the notes', async () => {
+    poolPaid = true;
+    answers[ACQUIRE] = {
+      status: 502,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: envelope({ code: 'POOL_FAILED', message: 'No', suggestion: 'U'.repeat(3900) }),
+    };
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.message).toBe(`No. ${'U'.repeat(1023)}…${NOTE}${ADVICE}`);
+    expect(error.message.length).toBeLessThanOrEqual(MAX_ERROR_TEXT);
+  });
+
+  it('a 2000-character message with a price and a 1900-character suggestion: the price, the notes and the message start show whole', async () => {
+    poolPaid = true;
+    answers[ACQUIRE] = {
+      status: 402,
+      headers: { 'X-Payment-Transaction': TX_POOL },
+      body: { detail: { x402Version: 1, error: 'M'.repeat(2000), accepts: [v1Option()], suggestion: 'S'.repeat(1900) } },
+    };
+    const error = await fail(client({ payment: { wallet, payForPool: true } }).acquireStamp('small', { idempotencyKey: KEY }));
+    expect(error.message).toBe(`${'M'.repeat(2000)}. ${'S'.repeat(1023)}… (price: 0.01 USDC on base-sepolia)${NOTE}${ADVICE}`);
+    expect(error.message.length).toBeLessThanOrEqual(MAX_ERROR_TEXT);
+  });
+});
+
 describe('a paid pool error with a gateway suggestion (#216, review of #258)', () => {
   const NOTE = ` (a payment was sent with this request and may have been charged; transaction ${TX_POOL})`;
 
