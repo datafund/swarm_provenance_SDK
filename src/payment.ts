@@ -86,8 +86,12 @@ export function shownAmount(value: unknown): string {
   return typeof value === 'string' && ATOMIC_AMOUNT.test(value) ? value : '?';
 }
 
-/** A short label: letters, digits, space, '.', '_' or '-', at most 64 characters, starting with a letter or digit */
-const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+/**
+ * A short label: ASCII letters, digits, space, '.', '_', '-', '(' or ')', at
+ * most 64 characters, starting with a letter or digit. Parentheses allow
+ * token names such as "USD Coin (PoS)".
+ */
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/;
 
 /**
  * A label the gateway sent (scheme, EIP-712 domain name or version, transfer

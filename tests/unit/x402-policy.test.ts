@@ -1602,6 +1602,7 @@ describe('refusal messages show only validated gateway values (#217)', () => {
     ['v1: a recipient outside payTo', 1, () => [requirement()], { payTo: ['0x3333333333333333333333333333333333333333'] }, 'wallet'],
     ['v1: no recipient, payTo set', 1, () => [requirement({ payTo: '' })], { payTo: ['0x3333333333333333333333333333333333333333'] }, 'wallet'],
     ['v1: another EIP-712 domain', 1, () => [requirement({ extra: { name: 'USD Coin', version: '2' } })], {}, 'wallet'],
+    ['v1: an EIP-712 domain name with parentheses', 1, () => [requirement({ extra: { name: 'USD Coin (PoS)', version: '2' } })], {}, 'wallet'],
     ['v1: a numeric domain version', 1, () => [requirement({ extra: { name: 'USDC', version: 2 } })], {}, 'wallet'],
     ['v1: no EIP-712 domain', 1, () => [requirement({ extra: {} })], {}, 'wallet'],
     ['v1: amount and maxAmountRequired disagree', 1, () => [requirement({ amount: '1', maxAmountRequired: '500000000' })], {}, 'wallet'],
@@ -1643,6 +1644,8 @@ describe('refusal messages show only validated gateway values (#217)', () => {
       "Payment refused before signing: 10000 on base-sepolia to ?: recipient (none) is not in payment.payTo",
     "v1: another EIP-712 domain":
       "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: EIP-712 domain \"USD Coin\" version \"2\" is not the expected \"USDC\" version \"2\"",
+    "v1: an EIP-712 domain name with parentheses":
+      "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: EIP-712 domain \"USD Coin (PoS)\" version \"2\" is not the expected \"USDC\" version \"2\"",
     "v1: a numeric domain version":
       "Payment refused before signing: 10000 on base-sepolia to 0x1111111111111111111111111111111111111111: EIP-712 domain \"USDC\" version 2 is not the expected \"USDC\" version \"2\"",
     "v1: no EIP-712 domain":
@@ -1712,6 +1715,7 @@ describe('refusal messages show only validated gateway values (#217)', () => {
     ['an object', { EVIL: ['x'] }],
     ['an array', ['EVIL']],
     ['a decimal with a separator', '1.5;EVIL'],
+    ['parenthesised JSON-like text', '(EVIL {"x":1})'],
   ];
   /** Asserts the message holds no gateway text: no EVIL, newline, control character or JSON braces */
   function expectClean(message: string): void {
@@ -1830,9 +1834,9 @@ describe('refusal messages show only validated gateway values (#217)', () => {
     expect(error.message.length).toBe(CAP);
   });
 
-  it('a wallet rejection shows a zero-padded amount and an unchecked malformed recipient as placeholders', async () => {
-    // Without payment.payTo the recipient is not checked, and a zero-padded
-    // amount over 78 digits is within maxAmount: both pass the policy
+  it('a wallet rejection shows a zero-padded amount over 78 digits as a placeholder', async () => {
+    // A zero-padded amount over 78 digits is within maxAmount, so it passes the
+    // policy, and describePrice() gives no price for it
     const amount = `${'0'.repeat(100)}10000`;
     accepts = [requirement({ maxAmountRequired: amount })];
     const error = await refusal({}, rejecting);

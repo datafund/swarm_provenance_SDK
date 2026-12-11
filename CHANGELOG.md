@@ -8,13 +8,16 @@ the git tags (`v0.1.0` to `v0.6.1`).
 - In x402 mode, a `PaymentRefusedError` message shows a value from the gateway's 402 only when
   it is well formed, as the 402 price in `'none'` mode already does: a network that
   `networkName()` accepts, a `payTo` or asset that is an address, an amount of 1 to 78 decimal
-  digits, and a scheme, EIP-712 domain name or version, or transfer method that is a short label
-  (letters, digits, space, `.`, `_` or `-`, at most 64 characters) or a number. Any other value
-  shows as `?`; an empty asset or recipient still shows as `(none)`. The message is capped at
-  4096 characters and keeps its `Payment refused before signing: ` prefix and the network hint
-  (#226) whole. This covers the policy summary, the reasons, the before-signing re-check and a
-  signature rejected in the wallet. A 402 with well-formed values gives the same message as
-  before. `error.refusals` is unchanged: it still holds the offered values as received. (#217)
+  digits, and a scheme, EIP-712 domain name or version, or transfer method that is a number or
+  an ASCII string of at most 64 characters that starts with a letter or digit and contains only
+  letters, digits, spaces, `.`, `_`, `-`, `(` and `)`. Any other value shows as `?`. An empty
+  asset or recipient shows as `(none)` in a reason, and as `?` in the per-option summary and the
+  wallet-rejection message. This covers the policy summary, the reasons, the before-signing
+  re-check and a signature rejected in the wallet. The refusal text the SDK builds is capped at
+  4096 characters; a policy refusal keeps its `Payment refused before signing: ` prefix and the
+  network hint (#226) whole. The note that `upload()` appends about a paid pool stamp is not
+  counted in the cap yet (#216). A 402 with well-formed values gives the same message as before.
+  `error.refusals` is unchanged: it still holds the offered values as received. (#217)
 
 ## 0.7.1
 
