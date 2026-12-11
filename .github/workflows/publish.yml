@@ -11,8 +11,14 @@ name: Publish to npm
 # The check that the tag is on main guards against mistakes, not against a
 # person with write access: a tag on another branch with an edited publish.yml
 # would skip the check. The release gates are the `npm` environment's required
-# reviewer and the tag ruleset "Release tags", which lets only maintainers
-# create v* tags.
+# reviewer, the npm trusted-publisher setting that names that environment
+# (RELEASING.md, "One-time setup"), and the tag ruleset "Release tags", which
+# lets only repository admins create, update or delete v* tags.
+#
+# Every job has `if: github.event.deleted != true`. The push event for a
+# deleted tag has `deleted: true`. If GitHub starts this workflow for a deleted
+# v* tag, every job is skipped instead of failing on a checkout of a ref that
+# no longer exists. For a manual run `deleted` is not set, so the jobs run.
 
 on:
   push:
@@ -28,18 +34,21 @@ jobs:
   # 2.30.0, 2.31.0 and 2.32.0 payment tests, and the actionlint check of the
   # workflows. It runs for this commit and with read-only access.
   ci:
+    if: github.event.deleted != true
     uses: ./.github/workflows/ci.yml
 
-  # The gitleaks scan, with read-only access. For a tag on main it scans no
-  # commits (they were scanned when they were pushed to main) and only checks
-  # that the commit is on main. For a manual run it scans the whole history.
+  # The gitleaks scan, with read-only access. For a tag it scans the commits
+  # since the previous release tag. For a manual run it scans the whole
+  # history of the chosen branch.
   secret-scan:
+    if: github.event.deleted != true
     uses: ./.github/workflows/secret-scan.yml
     permissions:
       contents: read
 
   build:
     name: Build and check
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
 
     steps:
@@ -107,7 +116,7 @@ jobs:
     # Publish only for a pushed tag, and only if the full ci.yml matrix, the
     # secret scan and the build checks passed for this commit.
     needs: [ci, secret-scan, build]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted != true
     runs-on: ubuntu-latest
 
     # The job waits until a required reviewer of the `npm` environment
@@ -116,7 +125,10 @@ jobs:
       name: npm
       url: https://www.npmjs.com/package/@datafund/swarm-provenance
 
-    # Only one publish job runs at a time.
+    # Only one publish job runs at a time. GitHub keeps at most one pending
+    # job per group: if a second publish job joins while one is pending, the
+    # pending one is cancelled. So push one release tag at a time; re-run a
+    # cancelled run (RELEASING.md).
     # No `queue: max`: GitHub accepting the key is not checked on a real run,
     # and an invalid publish.yml would stop publishing (#187).
     concurrency:

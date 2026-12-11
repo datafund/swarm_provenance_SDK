@@ -2,7 +2,8 @@
 
 A version tag `vX.Y.Z` on `main` publishes the package
 [`@datafund/swarm-provenance`](https://www.npmjs.com/package/@datafund/swarm-provenance) to npm
-through `.github/workflows/publish.yml`, after a maintainer approves it.
+through `.github/workflows/publish.yml`, after a required reviewer of the GitHub environment `npm`
+approves it.
 
 No npm token is stored anywhere. npm trusts the workflow file `publish.yml` in this repository
 (trusted publishing with GitHub OIDC), and the package is published with provenance.
@@ -50,7 +51,11 @@ Merging to `main` does not publish anything.
    git push origin vX.Y.Z
    ```
 
-   Only maintainers can create `v*` tags (tag ruleset "Release tags").
+   Only repository admins can create, update or delete `v*` tags (tag ruleset "Release tags").
+
+   Push one release tag at a time, and wait until its run has finished. GitHub keeps at most one
+   pending job in the `npm-publish` concurrency group: if a second publish job joins while one is
+   pending, the pending one is cancelled. Re-run a cancelled run from the Actions page.
 
 6. **Approve the npm publish.** In GitHub, open Actions > Publish to npm > the run for the tag.
    The `ci`, `secret-scan` and "Build and check" jobs run first. Then the `publish` job waits for
@@ -85,9 +90,10 @@ never requests the `npm` environment or an OIDC token.
 Before the `publish` job can start:
 
 - `ci`: the full `ci.yml` matrix (Node 18.x and 20.x, the tested `@x402` versions, actionlint).
-- `secret-scan`: the gitleaks scan from `secret-scan.yml`. For a tag on `main` there are no new
-  commits to scan, because every push to `main` is scanned when it happens. A commit that is not
-  on `main` is scanned.
+- `secret-scan`: the gitleaks scan from `secret-scan.yml`, of the commits since the previous
+  release tag (the nearest `v*.*.*` tag reachable from the tagged commit), with the rules of that
+  tag. With no previous release tag, it scans the whole history with the built-in rules. So the
+  publish does not rely on the result of the scans of earlier pushes to `main`.
 - "Build and check":
   - the tagged commit must be on `main` (the tip of `main` or an ancestor of it);
   - the tag must equal `v` + the `package.json` version;
@@ -99,15 +105,21 @@ re-run after a successful publish), it skips the publish with a notice and does 
 
 The check that the tag is on `main` guards against mistakes, not against a person with write
 access: a tag on another branch with an edited `publish.yml` would skip the check. The release
-gates are the `npm` environment's required reviewer and the tag ruleset.
+gates are the `npm` environment's required reviewer, the npm trusted-publisher Environment
+setting (see "One-time setup"), and the tag ruleset.
+
+If a `v*` tag is deleted and GitHub starts a run for that push, every job is skipped
+(`if: github.event.deleted != true`).
 
 ## When something fails
 
 | Symptom | Cause and fix |
 |---|---|
-| "is not on main. Only tags on main are published." | The tag points at a commit that is not on `main`. A maintainer deletes the tag; then tag `origin/main` (step 5). |
-| "does not match the package.json version" | `version` in `package.json` differs from the tag. A maintainer deletes the tag; fix the version through steps 2 to 4, then tag again. |
+| "is not on main. Only tags on main are published." | The tag points at a commit that is not on `main`. A repository admin deletes the tag; then tag `origin/main` (step 5). |
+| "does not match the package.json version" | `version` in `package.json` differs from the tag. A repository admin deletes the tag; fix the version through steps 2 to 4, then tag again. |
 | The `publish` job waits and does not start | Nobody approved it. See step 6. |
+| The approval was rejected, or it expired (GitHub stops a job that waits for approval for more than 30 days) | Nothing was published. Re-run the run from the Actions page (possible up to 30 days after the run) and approve it. Otherwise a repository admin deletes the tag and pushes it again (`git push origin :refs/tags/vX.Y.Z`, then step 5), which starts a new run. |
+| The `publish` job was cancelled by another publish job | A second release tag was pushed while this one waited (one pending job per concurrency group). Re-run the cancelled run. |
 | The `publish` job is rejected by the environment's deployment rule | The `npm` environment allows deployments only from tags that match `v*.*.*`. Use a tag of that form. |
 | The publish step fails with an authentication error (`E404`, `ENEEDAUTH` or a trusted-publishing message) | The npm trusted-publisher settings do not match this workflow. See "One-time setup". Renaming `publish.yml` or the repository, or a different environment name in the npm settings, breaks publishing. |
 | "Version X.Y.Z is already on npm. Skipped the publish." | That version was published before. npm never accepts the same version twice. To release a change, raise the version and release again. |
@@ -120,20 +132,26 @@ Recorded so it can be checked or redone:
 
 1. **GitHub environment** (Settings > Environments): `npm`, with a required reviewer, and
    deployments allowed only from tags that match `v*.*.*`.
-2. **Tag ruleset** (Settings > Rules > Rulesets): "Release tags" on `refs/tags/v*`. Only
-   maintainers can create, update or delete `v*` tags.
+2. **Tag ruleset** (Settings > Rules > Rulesets): "Release tags" on `refs/tags/v*`, restricting
+   creation, update and deletion. The only bypass actor is the repository role Admin, so only
+   repository admins can create, update or delete `v*` tags.
 3. **npm trusted publisher** (npmjs.com, package settings for `@datafund/swarm-provenance`,
    Trusted publisher): GitHub Actions, organization or user `datafund`, repository
    `swarm_provenance_SDK`, workflow file `publish.yml`.
 
-   Check the optional **Environment** field there:
+   The **Environment** field there **must be set to `npm`**. Check it before the first tag
+   release, and after any change to the trusted publisher. This repository cannot read the
+   setting, so nothing checks it automatically.
 
-   - Setting it to `npm` is recommended. npm then accepts an OIDC publish only from a job that
-     runs in the `npm` environment, so the approval step cannot be bypassed by a job without it.
-   - If it is empty, npm accepts a publish from any job of `publish.yml`. Publishing works.
-   - If it names a different environment (for example `production`), every publish from this
-     workflow fails with an authentication error, because the `publish` job runs in `npm`.
-     Change the field to `npm` or clear it.
+   Why it is required: npm checks the repository and the workflow file name, and the environment
+   only if this field names one. Without it, anyone who can push a branch could edit
+   `publish.yml` on that branch, start it with "Run workflow" (`workflow_dispatch`), and publish
+   from a job without the `npm` environment, so without approval and without a release tag. With
+   the field set to `npm`, npm accepts a publish only from a job in the `npm` environment, which
+   needs a reviewer's approval and allows only `v*.*.*` tags.
+
+   If the field names a different environment (for example `production`), every publish from
+   this workflow fails with an authentication error, because the `publish` job runs in `npm`.
 
 Three settings in `publish.yml` are needed for trusted publishing: Node 24 (npm 11.5 or later),
 no `registry-url` in `actions/setup-node` (with it, npm sends a token instead of the OIDC

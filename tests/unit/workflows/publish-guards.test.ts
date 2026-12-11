@@ -269,7 +269,8 @@ function jobText(text: string, job: string): string {
 // The jobs, the steps under test and their exact conditions.
 
 const PUSH_ONLY = "github.event_name == 'push'";
-const PUBLISH_JOB_IF = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+const NOT_DELETED = 'github.event.deleted != true';
+const PUBLISH_JOB_IF = `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && ${NOT_DELETED}`;
 const PUBLISHED_FALSE = "steps.version-check.outputs.published == 'false'";
 
 const buildSteps = parseJobSteps(PUBLISH_YML, 'build');
@@ -288,18 +289,40 @@ describe('publish.yml: triggers and permissions (#250)', () => {
     expect(PUBLISH_YML).not.toMatch(/^\s*branches:/m);
   });
 
+  it('has no ${{ }} expression in the run text of any step', () => {
+    const all = [...buildSteps, ...publishSteps];
+    const runs = all.filter((s) => s.run !== undefined);
+    expect(runs.length).toBeGreaterThanOrEqual(12);
+    for (const s of runs) expect(s.run, `${stepKey(s)} (line ${s.line})`).not.toContain('${{');
+    // Every run: key in the file belongs to a step the reader parsed.
+    expect(PUBLISH_YML.match(/^ {8}run: /gm)).toHaveLength(runs.length);
+  });
+
   it('gives the workflow read-only access by default', () => {
     expect(topLevelBlock(PUBLISH_YML, 'permissions')).toEqual(['permissions:', '  contents: read']);
   });
 
   it('has the jobs ci, secret-scan, build and publish', () => {
     expect(jobNames(PUBLISH_YML)).toEqual(['ci', 'secret-scan', 'build', 'publish']);
-    expect(jobHeader(PUBLISH_YML, 'ci')).toEqual(['    uses: ./.github/workflows/ci.yml']);
+    expect(jobHeader(PUBLISH_YML, 'ci')).toEqual([
+      `    if: ${NOT_DELETED}`,
+      '    uses: ./.github/workflows/ci.yml',
+    ]);
     expect(jobHeader(PUBLISH_YML, 'secret-scan')).toEqual([
+      `    if: ${NOT_DELETED}`,
       '    uses: ./.github/workflows/secret-scan.yml',
       '    permissions:',
       '      contents: read',
     ]);
+  });
+
+  it('skips every job for the push event of a deleted tag', () => {
+    for (const job of ['ci', 'secret-scan', 'build']) {
+      expect(jobHeader(PUBLISH_YML, job), job).toContain(`    if: ${NOT_DELETED}`);
+    }
+    // publish also needs build, so it is skipped when build is skipped.
+    expect(jobHeader(PUBLISH_YML, 'publish')).toContain(`    if: ${PUBLISH_JOB_IF}`);
+    expect(PUBLISH_YML.match(/^ {4}if: /gm)).toHaveLength(4);
   });
 
   it('grants id-token and the npm environment only to the publish job', () => {
@@ -384,12 +407,11 @@ describe('publish.yml: the build job (#250)', () => {
     expect(PUBLISH_YML.match(/npm publish /g)).toHaveLength(1);
   });
 
-  it('runs both tag checks only for a push, with shell: bash and no ${{ }} in the run text', () => {
+  it('runs both tag checks only for a push, with shell: bash and no env', () => {
     for (const s of [onMainCheck, tagVersionCheck]) {
       expect(s.if, stepKey(s)).toBe(PUSH_ONLY);
       expect(s.shell, stepKey(s)).toBe('bash');
       expect(s.env, stepKey(s)).toBeUndefined();
-      expect(s.run, stepKey(s)).not.toContain('${{');
     }
   });
 

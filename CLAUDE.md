@@ -214,7 +214,7 @@ pnpm format         # Prettier
 2. Do work, commit, push, create PR to `development`
 3. Merge to `development` after CI passes
 4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, create PR from `development` → `main`
-5. After merge to `main`, a maintainer tags the merge commit `vX.Y.Z` and pushes the tag. The tag starts the npm publish, which waits for approval (see [RELEASING.md](RELEASING.md)). Merging to `main` alone publishes nothing.
+5. After merge to `main`, a repository admin tags the merge commit `vX.Y.Z` and pushes the tag. The tag starts the npm publish, which waits for approval (see [RELEASING.md](RELEASING.md)). Merging to `main` alone publishes nothing.
 
 A new user-facing feature also updates the docs hub README ([datafund/provenance](https://github.com/datafund/provenance)) and the dataprovenance.app docs page (`src/pages/docs.astro` in [datafund/dataprovenance-app](https://github.com/datafund/dataprovenance-app)).
 
@@ -225,13 +225,15 @@ The release steps, the checks and the recovery cases are in [RELEASING.md](RELEA
 - Runs the full `ci.yml` matrix and the secret scan (`secret-scan.yml`), both through `workflow_call`, and a "Build and check" job: the tagged commit must be on `main`, the tag must equal `v` + the `package.json` version, then type check, lint, test, build and `npm pack --dry-run` on Node 24.
 - Publishes in the `publish` job, which runs only for a pushed tag, uses the GitHub environment `npm` (a required reviewer approves each publish; only `v*.*.*` tags may deploy), and has job-level concurrency group `npm-publish`. If the version is already on npm, it skips the publish with a notice.
 - A manual run is a dry run: the `publish` job does not run, and the run never requests the `npm` environment or an OIDC token.
-- Only maintainers can create `v*` tags (tag ruleset "Release tags").
+- Only repository admins can create, update or delete `v*` tags (tag ruleset "Release tags").
+- The npm trusted publisher's Environment field must be `npm`; otherwise a `workflow_dispatch` run of an edited `publish.yml` on another branch could publish without approval. Check it before the first tag release (RELEASING.md, "One-time setup").
+- Every job skips the push event of a deleted tag (`if: github.event.deleted != true`). GitHub keeps one pending job per concurrency group, so push one release tag at a time.
 
 #### npm authentication
 
 `publish.yml` publishes with npm trusted publishing (OIDC). There is no npm token in the repository.
 - The `publish` job (and only that job) has `id-token: write` and runs `npm publish --access public --provenance` on Node 24 (npm 11).
-- npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher). That setting has an optional Environment field; see RELEASING.md, "One-time setup".
+- npm accepts the publish because the package `@datafund/swarm-provenance` trusts this repository's `.github/workflows/publish.yml` on npmjs.com (package settings, trusted publisher). Its Environment field must be `npm`; see RELEASING.md, "One-time setup".
 - Evidence: 0.6.1 on npm shows `_npmUser` "GitHub Actions <npm-oidc-no-reply@github.com>", and its SLSA provenance names `.github/workflows/publish.yml`, `refs/heads/main` of `datafund/swarm_provenance_SDK` (`npm view @datafund/swarm-provenance@0.6.1 dist.attestations` gives the attestations URL; the workflow path and ref are in the base64 DSSE payload of the SLSA attestation at that URL). Versions published from a tag name `refs/tags/vX.Y.Z` instead.
 - Keep three settings in `publish.yml`, found when publishing was first set up (April 2026): Node 24 (Node 22's npm 10 has no trusted publishing, which needs npm 11.5 or later, and upgrading npm on the Node 22.22.2 runner failed); no `registry-url` in `actions/setup-node` (with it, setup-node writes an npm config that sends `NODE_AUTH_TOKEN`, a placeholder unless set, instead of the OIDC token, and the publish failed); and `npm publish`, not `pnpm publish`.
 - If the workflow file or the repository is renamed, update the trusted publisher on npmjs.com first. Otherwise the publish step fails with an authentication error, and nothing is published.
@@ -245,7 +247,7 @@ To release a new version, follow [RELEASING.md](RELEASING.md).
 - Matrix: Node 18.x + 20.x
 - Steps: typecheck → lint → test → build → verify dist → verify viem guard (CJS chain entry with viem present, absent, and bundled by tsup's esbuild)
 - `actionlint` job (in `ci.yml`): lints all workflow files, including their run scripts through shellcheck, and fails on any finding. actionlint 1.7.12 and shellcheck 0.11.0 run as pinned, checksum-verified release binaries. Check locally with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
-- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `main` and `development` and by hand. For a release tag, `publish.yml` calls it, and the publish needs it to pass; a tag on `main` has no new commits to scan.
+- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `main` and `development` and by hand. For a release tag, `publish.yml` calls it, and the publish needs it to pass; it scans the commits since the previous `v*.*.*` tag (the whole history if there is none).
 
 ## Gateway URLs
 
