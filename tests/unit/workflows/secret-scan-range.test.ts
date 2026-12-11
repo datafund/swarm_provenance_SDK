@@ -141,11 +141,13 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
   // Each entry is one commit on main: `leak` adds the marker, `tag` tags the
   // commit. The last commit gets v1.2.3. With `offMain`, the last commit is
   // pushed only as the tag, not to main.
-  // `files` adds files to the commit, for example a .gitleaksignore.
+  // `files` adds files to the commit, for example a .gitleaksignore, and
+  // `remove` deletes files.
   interface Commit {
     leak?: boolean;
     tag?: string;
     files?: Record<string, string>;
+    remove?: string[];
   }
 
   // A rules file that contains this token allowlists the marker in the stub.
@@ -169,6 +171,7 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
         writeFileSync(join(work, name), text);
         git(work, 'add', name);
       }
+      for (const name of c.remove ?? []) git(work, 'rm', '-q', name);
       git(work, 'commit', '-q', '--allow-empty', '-m', `C${n}`);
       if (c.tag) git(work, 'tag', c.tag);
     });
@@ -222,7 +225,7 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
       },
       encoding: 'utf8',
     });
-    return { status: r.status, log: `${r.stdout}${r.stderr}` };
+    return { status: r.status, log: `${r.stdout}${r.stderr}`, sha };
   };
 
   it('scans only the commits since the previous release tag', () => {
@@ -267,33 +270,78 @@ describeRun('secret-scan.yml: release tag push (#250)', () => {
     expect(leak.status).toBe(1);
   });
 
-  it('uses the rules of the previous release tag (control: they can allow the marker)', () => {
-    const r = runTagScan([
-      { files: { '.gitleaksignore': `${ALLOW}\n` } },
-      { tag: 'v1.2.2' },
-      { leak: true },
-    ]);
-    expect(r.log).toContain('Rules from v1.2.2: .gitleaksignore');
-    expect(r.log).toContain('stub: marker allowed by the rules');
-    expect(r.status).toBe(0);
-  });
+  // Rules for a tag: the tagged commit's own rules when it is on main;
+  // otherwise the previous release tag's rules, or the built-in rules.
 
-  it('does not take the rules from the tagged commit', () => {
+  it('tag on main: applies an allowlist merged to main since the previous tag', () => {
     for (const file of ['.gitleaksignore', '.gitleaks.toml']) {
       const r = runTagScan([
         {},
         { tag: 'v1.2.2' },
-        { leak: true, files: { [file]: `${ALLOW}\n` } },
+        { files: { [file]: `${ALLOW}\n` } },
+        { leak: true },
       ]);
+      expect(r.log, file).toContain(`${r.sha} is on main; using its rules.`);
+      expect(r.log, file).toContain(`Rules from ${r.sha}: ${file}`);
+      expect(r.log, file).toContain('stub: marker allowed by the rules');
+      expect(r.status, file).toBe(0);
+    }
+  });
+
+  it('tag on main: recovers after a finding, by removing it and adding an ignore entry on main', () => {
+    // Without the ignore entry the same history fails.
+    const failing = runTagScan([{}, { tag: 'v1.2.2' }, {}, { leak: true }]);
+    expect(failing.log).toContain('stub: marker found');
+    expect(failing.status).toBe(1);
+
+    const r = runTagScan([
+      {},
+      { tag: 'v1.2.2' },
+      {},
+      { leak: true },
+      { remove: ['leak3.txt'] },
+      { files: { '.gitleaksignore': `${ALLOW}\n` } },
+    ]);
+    expect(r.log).toContain('Scanning 4 commit(s)');
+    expect(r.log).toContain(`Rules from ${r.sha}: .gitleaksignore`);
+    expect(r.log).toContain('stub: marker allowed by the rules');
+    expect(r.status).toBe(0);
+  });
+
+  it('tag off main: does not use rules added by its own commits', () => {
+    for (const file of ['.gitleaksignore', '.gitleaks.toml']) {
+      const r = runTagScan(
+        [{}, { tag: 'v1.2.2' }, { leak: true, files: { [file]: `${ALLOW}\n` } }],
+        true
+      );
+      expect(r.log, file).toContain(`${r.sha} is not on main`);
       expect(r.log, file).toContain("Rules: built-in rules, no baseline (none found at 'v1.2.2')");
       expect(r.log, file).toContain('stub: marker found');
       expect(r.status, file).toBe(1);
     }
   });
 
-  it('uses the built-in rules with no baseline for the first release tag', () => {
+  it('tag off main: uses the rules of the previous release tag', () => {
+    const r = runTagScan(
+      [{ files: { '.gitleaksignore': `${ALLOW}\n` } }, { tag: 'v1.2.2' }, { leak: true }],
+      true
+    );
+    expect(r.log).toContain('Rules from v1.2.2: .gitleaksignore');
+    expect(r.log).toContain('stub: marker allowed by the rules');
+    expect(r.status).toBe(0);
+  });
+
+  it('first tag on main: uses the rules of the tagged commit', () => {
+    const r = runTagScan([{}, { leak: true, files: { '.gitleaksignore': `${ALLOW}\n` } }]);
+    expect(r.log).toContain('No previous release tag');
+    expect(r.log).toContain(`Rules from ${r.sha}: .gitleaksignore`);
+    expect(r.log).toContain('stub: marker allowed by the rules');
+    expect(r.status).toBe(0);
+  });
+
+  it('first tag off main: uses the built-in rules with no baseline', () => {
     for (const file of ['.gitleaksignore', '.gitleaks.toml']) {
-      const r = runTagScan([{}, { leak: true, files: { [file]: `${ALLOW}\n` } }]);
+      const r = runTagScan([{}, { leak: true, files: { [file]: `${ALLOW}\n` } }], true);
       expect(r.log, file).toContain('No previous release tag');
       expect(r.log, file).toContain(
         "Rules: built-in rules, no baseline (none found at 'no trusted ref')"

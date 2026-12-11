@@ -247,7 +247,7 @@ To release a new version, follow [RELEASING.md](RELEASING.md).
 - Matrix: Node 18.x + 20.x
 - Steps: typecheck → lint → test → build → verify dist → verify viem guard (CJS chain entry with viem present, absent, and bundled by tsup's esbuild)
 - `actionlint` job (in `ci.yml`): lints all workflow files, including their run scripts through shellcheck, and fails on any finding. actionlint 1.7.12 and shellcheck 0.11.0 run as pinned, checksum-verified release binaries. Check locally with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
-- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `main` and `development` and by hand. For a release tag, `publish.yml` calls it, and the publish needs it to pass; it scans the commits since the previous `v*.*.*` tag (the whole history if there is none).
+- `.github/workflows/secret-scan.yml` — gitleaks scan of new commits. Runs on all PRs, on pushes to `main` and `development` and by hand. For a release tag, `publish.yml` calls it, and the publish needs it to pass; it scans the commits since the previous `v*.*.*` tag (the whole history if there is none), with the rules of the tagged commit if it is on `main` (otherwise the previous tag's rules, or the built-in rules).
 
 ## Gateway URLs
 

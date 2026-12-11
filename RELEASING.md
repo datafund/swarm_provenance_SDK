@@ -90,14 +90,19 @@ never requests the `npm` environment or an OIDC token.
 Before the `publish` job can start:
 
 - `ci`: the full `ci.yml` matrix (Node 18.x and 20.x, the tested `@x402` versions, actionlint).
-- `secret-scan`: the gitleaks scan from `secret-scan.yml`, of the commits since the previous
-  release tag (the nearest `v*.*.*` tag reachable from the tagged commit), with the rules of that
-  tag. With no previous release tag, it scans the whole history with the built-in rules. So the
-  publish does not rely on the result of the scans of earlier pushes to `main`. It does assume
-  that the commits up to the previous tag were scanned and found clean. That holds for `v0.7.1`
-  (its publish needed the scan of its push to `main` to pass) and for every tag whose release
-  scan passed. Delete a tag whose scan failed or
-  whose release was rejected (see "When something fails").
+- `secret-scan`: the gitleaks scan from `secret-scan.yml`.
+  - Range: the commits since the previous release tag (the nearest `v*.*.*` tag reachable from
+    the parent of the tagged commit), or the whole history if there is no previous release tag.
+    So the publish does not rely on the result of the scans of earlier pushes to `main`.
+  - Rules (`.gitleaks.toml`, `.gitleaksignore`): those of the tagged commit, if it is on `main`.
+    So a rule change merged to `main` since the previous tag applies. For a tag that is not on
+    `main` (which "Build and check" rejects anyway), the rules of the previous release tag, or the
+    built-in rules if there is none. Rules never come from a commit that is not on `main`.
+  - The scan assumes that the commits up to the previous tag were scanned and found clean. For
+    `v0.7.1`, the current baseline: its commits were scanned when they were pushed to `main`, and
+    a full-history scan of `v0.7.1` with its own rules (gitleaks 8.30.1, 312 commits) finds no
+    leaks. For a later tag, it holds if its release scan passed. So delete a tag whose scan
+    failed or whose release was rejected (see "When something fails").
 - "Build and check":
   - the tagged commit must be on `main` (the tip of `main` or an ancestor of it);
   - the tag must equal `v` + the `package.json` version;
@@ -128,7 +133,8 @@ If a `v*` tag is deleted and GitHub starts a run for that push, every job is ski
 | The publish step fails with an authentication error (`E404`, `ENEEDAUTH` or a trusted-publishing message) | The npm trusted-publisher settings do not match this workflow. See "One-time setup". Renaming `publish.yml` or the repository, or a different environment name in the npm settings, breaks publishing. |
 | "Version X.Y.Z is already on npm. Skipped the publish." | That version was published before. npm never accepts the same version twice. To release a change, raise the version and release again. |
 | "not yet visible on npm registry after 60s" (warning) | The registry is slow to show the new version. Check again after a few minutes with `npm view`. |
-| `ci` or `secret-scan` fails | If the failure was flaky, re-run the failed jobs. Otherwise a repository admin first deletes the tag (`git push origin :refs/tags/vX.Y.Z`). This is required after a failed secret scan: the scan of the next release starts at the nearest `v*.*.*` tag, so a tag left in place would make the next scan skip the commits that failed. Then fix the cause through a pull request to `development` and then `main`, and tag the new merge commit. |
+| `ci` fails | If the failure was flaky, re-run the failed jobs. Otherwise a repository admin deletes the tag (`git push origin :refs/tags/vX.Y.Z`), the cause is fixed through a pull request to `development` and then `main`, and the new merge commit is tagged. |
+| `secret-scan` fails | A repository admin first deletes the tag (`git push origin :refs/tags/vX.Y.Z`). This is required: the scan of the next release starts at the nearest `v*.*.*` tag, so a tag left in place would make the next scan skip the commits that failed. Then fix the finding through a pull request to `development` and then `main`. For a real secret: rotate it, remove it, and add the finding's fingerprint to `.gitleaksignore` (the commit stays in the history, so the next scan still sees it). For a false positive: add an allowlist entry to `.gitleaks.toml` or the fingerprint to `.gitleaksignore`. Then tag the new merge commit. The release scan reads the rules from the tagged commit, so the fix applies as soon as the tagged commit contains it. |
 
 ## One-time setup
 
