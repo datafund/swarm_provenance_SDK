@@ -213,7 +213,7 @@ pnpm format         # Prettier
 1. Create feature branch from `development`
 2. Do work, commit, push, create PR to `development`
 3. Merge to `development` after CI passes
-4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, remove "unreleased" from the docs for features in this release (RELEASING.md, step 2), create PR from `development` → `main`
+4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, remove stale release markers from the docs for features in this release (RELEASING.md, step 2), create PR from `development` → `main`
 5. After merge to `main`, a repository admin tags the merge commit `vX.Y.Z` and pushes the tag. The tag starts the npm publish, which waits for approval (see [RELEASING.md](RELEASING.md)). Merging to `main` alone publishes nothing.
 
 A new user-facing feature also updates the docs hub README ([datafund/provenance](https://github.com/datafund/provenance)) and the dataprovenance.app docs page (`src/pages/docs.astro` in [datafund/dataprovenance-app](https://github.com/datafund/dataprovenance-app)).

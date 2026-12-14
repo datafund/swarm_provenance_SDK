@@ -38,7 +38,7 @@ the git tags (`v0.1.0` to `v0.6.1`).
 
 - The README no longer marks the 0.7.0 features `parents`, `getProvenanceChainResult()` and the
   0.7.0 input checks as unreleased. The release steps in `RELEASING.md` now include a search of
-  the docs for "unreleased" before the version is set. (#270)
+  the docs for "unreleased" in the pull request that sets the version. (#270)
 
 ### CI and repository
 
