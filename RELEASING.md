@@ -26,6 +26,15 @@ Merging to `main` does not publish anything.
      entry: what changed for users, with issue numbers, and any open release-gate items. Check
      every entry against the code at the head of `development` and at the previous tag
      (`git show vX.Y.Z:<path>`).
+   - Search the docs for "unreleased":
+
+     ```bash
+     git grep -n -i unreleased -- README.md AGENTS.md docs skills CLAUDE.md
+     ```
+
+     For each hit that describes a change in this release, remove "unreleased" (for example,
+     "new in X.Y.Z (unreleased)" becomes "new in X.Y.Z"). The README, `AGENTS.md` and the skill
+     are in the npm package, so they must not mark a released feature as unreleased.
 
 3. **Check before the release pull request.**
 

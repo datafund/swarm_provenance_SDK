@@ -34,6 +34,12 @@ the git tags (`v0.1.0` to `v0.6.1`).
   parts and the notes. Well-formed
   values give the same fields and messages as before. (#216)
 
+### Documentation
+
+- The README no longer marks the 0.7.0 features `parents`, `getProvenanceChainResult()` and the
+  0.7.0 input checks as unreleased. The release steps in `RELEASING.md` now include a search of
+  the docs for "unreleased" in the pull request that sets the version. (#270)
+
 ### CI and repository
 
 - npm publishing starts from a pushed release tag, not from a merge to `main`. A tag `vX.Y.Z`
