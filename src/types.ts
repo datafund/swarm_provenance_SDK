@@ -233,6 +233,15 @@ export interface SignatureCheck {
   dataHashValid: boolean;
   /** Address the signature recovers to, if it recovered */
   recoveredAddress?: string;
+  /**
+   * Set when the signature is not valid only because it is by another known
+   * Datafund notary: it recovers to the published notary address of the
+   * production or staging gateway, the declared signer is the same, and the
+   * data hash matches. Pinning `notaryAddress` to `recoveredAddress` would make
+   * it valid. Absent for an unknown signer and for a valid signature. `valid`
+   * stays false (#269).
+   */
+  signerKnownAs?: 'production' | 'staging';
   /** Why the signature is not valid */
   error?: string;
 }

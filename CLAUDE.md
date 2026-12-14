@@ -79,6 +79,7 @@ Scheme (gateway `app/services/provenance.py` + `signing.py`): `data_hash = sha25
 
 - `src/notary.ts` fails closed: only `type: 'notary'`, `hashed_fields: ['data']` and format `{data_hash}|{timestamp}` are accepted (an arbitrary format string would let a forger point at any message the notary ever signed). Valid only if the signature recovers (low-s) to the expected signer and the declared signer matches. No expected signer = invalid.
 - Expected signer: `DownloadOptions.notaryAddress` (validated; malformed throws `INVALID_INPUT`), else the gateway's `/notary/info` address, fetched once per client (`verification.expectedSignerSource`).
+- Known notaries (#269, `src/notaries.ts`): the production and staging gateways' published notary addresses. A signature that recovers to one of them (declared signer the same, data hash valid) but not to the expected signer gets `signerKnownAs` and an error naming that notary; still invalid. Only constant text is added to the message. The wording follows `expectedSignerSource` (optional last parameter of `verifyAllSignatures`/`verifySignature`); docs/api.md lists the three forms, which the CLI copies.
 - `verified` = `anyValid`: at least one valid signature by the expected notary (the gateway appends its signature to uploader-supplied ones). `allValid` is still returned by `verifyAllSignatures`.
 - Canonical JSON (`src/canonical-json.ts`) = Python `json.dumps(sort_keys=True, separators=(',',':'))`: code-point key order, `\uXXXX` escapes, Python float repr, exact big ints. Downloads canonicalise the response *text* losslessly; parsed values lose `2.0` and big ints.
 - Fixtures in `tests/fixtures/notary/` are produced by the gateway's own code (`generate.py`); regenerate them, never hand-edit.
@@ -124,6 +125,7 @@ src/
 ├── errors.ts     # Error class hierarchy
 ├── metadata.ts   # Metadata builder/parser
 ├── notary.ts     # Signature verification
+├── notaries.ts   # Known Datafund gateway notary addresses (#269)
 ├── utils.ts      # SHA256, base64, helpers
 ├── canonical-json.ts # Python-compatible canonical JSON (lossless parser)
 └── chain/        # Blockchain anchoring (sub-path: ./chain)

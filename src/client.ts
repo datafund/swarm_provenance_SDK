@@ -565,7 +565,13 @@ export class ProvenanceClient {
     const check = (expectedSigner: string | undefined, source: SignatureVerification['expectedSignerSource']) => {
       // verified = at least one signature by the expected notary over this exact
       // data (see verifyAllSignatures); every signature's result is reported.
-      const { anyValid, results } = verifyAllSignatures(signatures, signedData as typeof metadata, expectedSigner, canonicalData);
+      const { anyValid, results } = verifyAllSignatures(
+        signatures,
+        signedData as typeof metadata,
+        expectedSigner,
+        canonicalData,
+        source === 'none' ? undefined : source
+      );
       const verification: SignatureVerification = { expectedSignerSource: source, results };
       if (expectedSigner !== undefined) verification.expectedSigner = expectedSigner;
       return { verified: anyValid, verification };

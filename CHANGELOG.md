@@ -5,6 +5,17 @@ the git tags (`v0.1.0` to `v0.6.1`).
 
 ## Unreleased
 
+- A signature by the notary of the other Datafund gateway no longer reads like tampering. When
+  a signature recovers to the notary address that the production or staging gateway publishes,
+  not to the expected notary, and its declared signer is the same address, its result in
+  `verification.results` has the new field `signerKnownAs` (`'production'` or `'staging'`), and
+  its error names that notary, says that the signature is valid for it, and says to set
+  `notaryAddress` to its address to accept it. `verified` and `valid` stay `false`. Any other
+  signer gets the same message as before and no `signerKnownAs`. `download()` and
+  `downloadDocument()` behave the same. `verifyAllSignatures()` and `verifySignature()` take a
+  new optional last parameter, `expectedSignerSource` (`'option'` or `'gateway'`), which only
+  sets the wording of this message; without it the message says "the expected notary". The
+  three message forms are listed in `docs/api.md`. (#269)
 - In x402 mode, a `PaymentRefusedError` message shows a value from the gateway's 402 only when
   it is well formed, as the 402 price in `'none'` mode already does: a network that
   `networkName()` accepts, a `payTo` or asset that is an address, an amount of 1 to 78 decimal
