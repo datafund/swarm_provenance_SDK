@@ -1,3 +1,5 @@
+import type { KnownNotary } from './notaries.js';
+
 /**
  * Wallet interface for x402 payment signing.
  * Compatible with viem's WalletClient extended with publicActions, or
@@ -241,7 +243,7 @@ export interface SignatureCheck {
    * it valid. Absent for an unknown signer and for a valid signature. `valid`
    * stays false (#269).
    */
-  signerKnownAs?: 'production' | 'staging';
+  signerKnownAs?: KnownNotary;
   /** Why the signature is not valid */
   error?: string;
 }

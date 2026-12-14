@@ -67,6 +67,7 @@ export {
   NOTARY_MESSAGE_FORMAT,
 } from './notary.js';
 export type { ExpectedSignerSource } from './notary.js';
+export type { KnownNotary } from './notaries.js';
 
 export { canonicalizeJsonText, canonicalizeJsonValue } from './canonical-json.js';
 

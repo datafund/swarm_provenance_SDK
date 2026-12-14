@@ -203,9 +203,14 @@ function knownNotaryMessage(
         ? 'the notary set in notaryAddress'
         : 'the expected notary';
   const named = expectedName === undefined ? described : `${described}, the ${expectedName} gateway notary`;
+  // A direct helper caller passes expectedSigner, not notaryAddress
+  const hint =
+    source === undefined
+      ? `Pass ${recovered} as the expected signer to accept it.`
+      : `Set notaryAddress to ${recovered} to accept it.`;
   return (
     `Signed by the ${signerName} gateway notary (${recovered}), not by ${named} (${expected}). ` +
-    `The signature is valid for that notary. Set notaryAddress to ${recovered} to accept it.`
+    `The signature is valid for that notary. ${hint}`
   );
 }
 

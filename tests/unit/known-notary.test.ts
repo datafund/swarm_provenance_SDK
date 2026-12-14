@@ -225,20 +225,24 @@ describe('verifyAllSignatures() and verifySignature() with a known other notary 
     signatures: NotarySignature[];
   };
   const sig = doc.signatures[0]!;
-  const expectedText = (described: string) =>
+  const expectedText = (
+    described: string,
+    hint = `Set notaryAddress to ${lower(STAGING.address)} to accept it.`
+  ) =>
     `Signed by the staging gateway notary (${lower(STAGING.address)}), not by ${described} (${PINNED}). ` +
-    `The signature is valid for that notary. Set notaryAddress to ${lower(STAGING.address)} to accept it.`;
+    `The signature is valid for that notary. ${hint}`;
+  const helperHint = `Pass ${lower(STAGING.address)} as the expected signer to accept it.`;
 
   it('without a source, describe the expected notary as such', () => {
     const all = verifyAllSignatures(doc.signatures, doc, PINNED);
     expect(all.anyValid).toBe(false);
     expect(all.results[0]!.signerKnownAs).toBe('staging');
-    expect(all.results[0]!.error).toBe(expectedText('the expected notary'));
+    expect(all.results[0]!.error).toBe(expectedText('the expected notary', helperHint));
 
     const one = verifySignature(sig, doc, PINNED);
     expect(one.valid).toBe(false);
     expect(one.signerKnownAs).toBe('staging');
-    expect(one.error).toBe(expectedText('the expected notary'));
+    expect(one.error).toBe(expectedText('the expected notary', helperHint));
   });
 
   it('with a source, use the same wording as download()', () => {
