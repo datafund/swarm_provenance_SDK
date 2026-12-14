@@ -818,12 +818,12 @@ await chain.getChildHashes(dataHash);  // => string[]
 await chain.getProvenanceChain(dataHash, 10);
 // => ChainProvenanceRecord[]: ancestors + descendants up to maxDepth, in BFS order (not topological).
 //    Edges: transformationLinks (children) and parents. Rejects if any lookup fails.
-//    0.7.0 (unreleased): `parents` and the rejection when reading a node's children or parents
-//    fails are new. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
+//    New in 0.7.0: `parents`, and the rejection when reading a node's children or parents
+//    fails. 0.6.1 has no `parents`, and it skips failed child and parent lookups. A linked
 //    hash that reads as unregistered now rejects with DataNotRegisteredError; 0.6.1 skipped it.
 //    See "Behavior changes since v0.6.1".
 
-// The same, plus whether maxDepth cut the traversal off (new in 0.7.0, unreleased)
+// The same, plus whether maxDepth cut the traversal off (new in 0.7.0)
 await chain.getProvenanceChainResult(dataHash, 10);
 // => { records, complete, truncated }: complete is false if a node at maxDepth has a parent or
 //    child that was not visited (or its parents could not be looked up); truncated lists those
@@ -906,7 +906,7 @@ checks run after the chain check, still before sending. Addresses, in reads and 
 lowercase, all uppercase or EIP-55 checksummed; a mixed-case address with a wrong checksum is
 refused (`ChainValidationError`, or `ChainConfigurationError` for `contractAddress`).
 All-uppercase is sent in lowercase, and results echo the address as sent. Most of these checks are
-new in 0.7.0 (unreleased). See [Behavior changes since v0.6.1](#behavior-changes-since-v061).
+new in 0.7.0. See [Behavior changes since v0.6.1](#behavior-changes-since-v061).
 
 ### Signer Factories
 

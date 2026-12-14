@@ -215,7 +215,7 @@ pnpm format         # Prettier
 1. Create feature branch from `development`
 2. Do work, commit, push, create PR to `development`
 3. Merge to `development` after CI passes
-4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, create PR from `development` → `main`
+4. When ready to release: bump version in `package.json`, add the version's entry to `CHANGELOG.md`, remove stale release markers from the docs for features in this release (RELEASING.md, step 2), create PR from `development` → `main`
 5. After merge to `main`, a repository admin tags the merge commit `vX.Y.Z` and pushes the tag. The tag starts the npm publish, which waits for approval (see [RELEASING.md](RELEASING.md)). Merging to `main` alone publishes nothing.
 
 A new user-facing feature also updates the docs hub README ([datafund/provenance](https://github.com/datafund/provenance)) and the dataprovenance.app docs page (`src/pages/docs.astro` in [datafund/dataprovenance-app](https://github.com/datafund/dataprovenance-app)).
@@ -402,7 +402,7 @@ const signer = await fromPrivateKey(process.env.ANCHOR_PRIVATE_KEY as `0x${strin
 | `getTransformationParents(hash)` | Read | No | Get parent hashes (reverse traversal) |
 | `getChildHashes(hash)` | Read | No | Get child hashes (lightweight) |
 | `getProvenanceChain(hash, maxDepth?)` | Read | No | BFS traversal of provenance DAG; records carry `parents` (undefined at maxDepth; `parents` is new in 0.7.0) and `transformationLinks` (children). BFS order, not topological |
-| `getProvenanceChainResult(hash, maxDepth?)` | Read | No | New in 0.7.0 (unreleased). Same traversal, returns `{ records, complete, truncated }` (#123). Also looks up parents of nodes at maxDepth: a node is truncated only if it has an unvisited parent or child, or that lookup fails (fail closed). `getProvenanceChain` skips that lookup |
+| `getProvenanceChainResult(hash, maxDepth?)` | Read | No | New in 0.7.0. Same traversal, returns `{ records, complete, truncated }` (#123). Also looks up parents of nodes at maxDepth: a node is truncated only if it has an unvisited parent or child, or that lookup fails (fail closed). `getProvenanceChain` skips that lookup |
 | `supportsTransformationLinks()` | Read | No | True on contract v2 to v4; false on v1 or if the read fails |
 | `healthCheck()` | Read | No | Check RPC can serve contract reads (probes a real `eth_call`) |
 | `waitForTransaction(txHash, { event?, count?, timeout? })` | Read | No | Wait for a sent tx and check it emitted the expected event |
