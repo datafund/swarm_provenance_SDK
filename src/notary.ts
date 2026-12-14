@@ -5,6 +5,10 @@ import type { NotarySignature, ProvenanceMetadata, DocumentMetadata, SignatureCh
 import { sha256Hex, isAddress } from './utils.js';
 import { VerificationError } from './errors.js';
 import { canonicalizeJsonValue, notJsonError } from './canonical-json.js';
+import { knownNotary, type KnownNotary } from './notaries.js';
+
+/** Where the expected signer came from: `notaryAddress` ('option') or the gateway's /notary/info ('gateway') */
+export type ExpectedSignerSource = 'option' | 'gateway';
 
 /**
  * Notary signature scheme, as produced by the gateway (swarm_connect
@@ -158,14 +162,17 @@ function isNotaryScheme(signature: NotarySignature): boolean {
  *   is always invalid: a signature can only prove who signed, not whether that
  *   signer should be trusted.
  * @param canonicalData - Exact canonical JSON of `data` (see computeNotaryDataHash)
+ * @param expectedSignerSource - Where `expectedSigner` came from. Only changes
+ *   the wording of the error for a signature by a known Datafund notary (#269).
  */
 export function verifySignature(
   signature: NotarySignature,
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string
+  canonicalData?: string,
+  expectedSignerSource?: ExpectedSignerSource
 ): SignatureResult {
-  return checkSignature(signature, safeDataHash(metadata, canonicalData), expectedSigner);
+  return checkSignature(signature, safeDataHash(metadata, canonicalData), expectedSigner, expectedSignerSource);
 }
 
 type SignatureResult = {
@@ -173,11 +180,47 @@ type SignatureResult = {
   dataHashValid: boolean;
   signerValid?: boolean;
   recoveredAddress?: string;
+  signerKnownAs?: KnownNotary;
   error?: string;
 };
 
+/**
+ * Error text for a signature that is valid for a known Datafund notary other
+ * than the expected signer (#269). Only constant text and the two addresses
+ * the plain mismatch message already shows; both are lowercase.
+ */
+function knownNotaryMessage(
+  signerName: KnownNotary,
+  recovered: string,
+  expected: string,
+  source: ExpectedSignerSource | undefined
+): string {
+  const expectedName = knownNotary(expected);
+  const described =
+    source === 'gateway'
+      ? 'the notary of the gateway you are reading from'
+      : source === 'option'
+        ? 'the notary set in notaryAddress'
+        : 'the expected notary';
+  const named = expectedName === undefined ? described : `${described}, the ${expectedName} gateway notary`;
+  // A direct helper caller passes expectedSigner, not notaryAddress
+  const hint =
+    source === undefined
+      ? `Pass ${recovered} as the expected signer to accept it.`
+      : `Set notaryAddress to ${recovered} to accept it.`;
+  return (
+    `Signed by the ${signerName} gateway notary (${recovered}), not by ${named} (${expected}). ` +
+    `The signature is valid for that notary. ${hint}`
+  );
+}
+
 /** verifySignature against an already computed data hash (undefined: data could not be hashed). */
-function checkSignature(signature: NotarySignature, dataHash: string | undefined, expectedSigner?: string): SignatureResult {
+function checkSignature(
+  signature: NotarySignature,
+  dataHash: string | undefined,
+  expectedSigner?: string,
+  expectedSignerSource?: ExpectedSignerSource
+): SignatureResult {
   // Compared regardless of scheme, so an unsupported signature over the right
   // data is not reported as tampered data
   const dataHashValid =
@@ -205,6 +248,19 @@ function checkSignature(signature: NotarySignature, dataHash: string | undefined
 
   const expected = expectedSigner.toLowerCase();
   if (recoveredAddress !== expected) {
+    // A known Datafund notary whose signature would verify if pinned: say so,
+    // so it does not read like tampering. Still not valid (#269).
+    const signerName = knownNotary(recoveredAddress);
+    if (signerName !== undefined && typeof signature.signer === 'string' && signature.signer.toLowerCase() === recoveredAddress) {
+      return {
+        valid: false,
+        dataHashValid: true,
+        signerValid: false,
+        recoveredAddress,
+        signerKnownAs: signerName,
+        error: knownNotaryMessage(signerName, recoveredAddress, expected, expectedSignerSource),
+      };
+    }
     return {
       valid: false,
       dataHashValid: true,
@@ -234,19 +290,24 @@ function checkSignature(signature: NotarySignature, dataHash: string | undefined
  *   uploader supplied (other types, or an earlier notary key), which cannot be
  *   checked against the same signer.
  * - `allValid`: at least one signature, and every one valid.
+ *
+ * `expectedSignerSource` (optional) only changes the wording of the error for
+ * a signature by a known Datafund notary other than `expectedSigner` (#269).
  */
 export function verifyAllSignatures(
   signatures: NotarySignature[],
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string
+  canonicalData?: string,
+  expectedSignerSource?: ExpectedSignerSource
 ): { allValid: boolean; anyValid: boolean; results: SignatureCheck[] } {
   // Canonicalise and hash the data once, not once per signature
   const dataHash = safeDataHash(metadata, canonicalData);
   const results = (Array.isArray(signatures) ? signatures : []).map((sig, index) => {
-    const result = checkSignature(sig, dataHash, expectedSigner);
+    const result = checkSignature(sig, dataHash, expectedSigner, expectedSignerSource);
     const item: SignatureCheck = { index, valid: result.valid, dataHashValid: result.dataHashValid };
     if (result.recoveredAddress !== undefined) item.recoveredAddress = result.recoveredAddress;
+    if (result.signerKnownAs !== undefined) item.signerKnownAs = result.signerKnownAs;
     if (result.error !== undefined) item.error = result.error;
     return item;
   });

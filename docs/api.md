@@ -382,6 +382,7 @@ interface SignatureCheck {
   valid: boolean;              // verifies against the expected signer
   dataHashValid: boolean;      // data_hash matches this document's data
   recoveredAddress?: string;
+  signerKnownAs?: KnownNotary; // 'production' | 'staging': signed by that known Datafund notary instead (#269)
   error?: string;              // why it is not valid
 }
 ```
@@ -393,6 +394,33 @@ signature entries with an empty, missing or malformed `signature` value, other s
 changed data, and no expected address. `verified` is `undefined` when the document carries
 no signatures at all (missing or empty `signatures` list) or with `verify: false`, so
 check `verified === true`, never `verified !== false`.
+
+**A signature by the other Datafund gateway's notary (#269):** the SDK knows the notary
+addresses that the production gateway (`0x085656cBb5548B07295d2FeBD2fFCEe596c3c63A`) and the
+staging gateway (`0x54e5e8477D2352dFBCab55B0306bA77038074670`) publish at
+`/api/v1/notary/info`. A signature gets `signerKnownAs` (type `KnownNotary`: `'production'` or
+`'staging'`) and an error that names that notary only when all of these are true: it recovers
+to one of those two addresses, not to the expected notary; its declared `signer` is the same
+address (case-insensitive); and its `data_hash` matches the data. Setting `notaryAddress` (or
+the helpers' `expectedSigner`) to `recoveredAddress` would then make the signature valid.
+`valid` and `verified` stay `false`. In every other case the field is absent and a mismatch
+error is unchanged: `Signature recovers to <recovered>, expected <expected>`. This includes a
+valid signature, an unknown signer, and a known signer whose declared `signer` is a different
+address.
+
+The error has one of these three forms, by where the expected address came from. Both
+addresses are lowercase; `<name>` is `production` or `staging`:
+
+- From the gateway (`expectedSignerSource: 'gateway'`):
+  `Signed by the <name> gateway notary (<recovered>), not by the notary of the gateway you are reading from (<expected>). The signature is valid for that notary. Set notaryAddress to <recovered> to accept it.`
+- From `notaryAddress` (`'option'`):
+  `Signed by the <name> gateway notary (<recovered>), not by the notary set in notaryAddress (<expected>). The signature is valid for that notary. Set notaryAddress to <recovered> to accept it.`
+- From a direct `verifyAllSignatures()` or `verifySignature()` call without a source:
+  `Signed by the <name> gateway notary (<recovered>), not by the expected notary (<expected>). The signature is valid for that notary. Pass <recovered> as the expected signer to accept it.`
+
+When the expected address is itself a known notary, `, the <expected name> gateway notary`
+follows the description, for example `not by the notary of the gateway you are reading from,
+the production gateway notary (<expected>)`.
 
 **Errors:**
 
@@ -894,9 +922,17 @@ function verifySignature(
   signature: NotarySignature,
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string        // canonicalizeJsonText(responseText, ['data']),
+  canonicalData?: string,       // canonicalizeJsonText(responseText, ['data']),
                                 // or ['metadata', 'data'] for a wrapped response
-): { valid: boolean; dataHashValid: boolean; signerValid?: boolean; recoveredAddress?: string; error?: string };
+  expectedSignerSource?: 'option' | 'gateway'  // wording of the known-notary error only (#269)
+): {
+  valid: boolean;
+  dataHashValid: boolean;
+  signerValid?: boolean;
+  recoveredAddress?: string;
+  signerKnownAs?: KnownNotary; // 'production' | 'staging'
+  error?: string;
+};
 
 // Verify all signatures: anyValid = at least one valid (what download() reports);
 // allValid = at least one, and every one valid
@@ -904,7 +940,8 @@ function verifyAllSignatures(
   signatures: NotarySignature[],
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string
+  canonicalData?: string,
+  expectedSignerSource?: 'option' | 'gateway'  // wording of the known-notary error only (#269)
 ): { allValid: boolean; anyValid: boolean; results: SignatureCheck[] };
 
 // Verify data hash matches the document's data (hashed_fields ['data'] only)
