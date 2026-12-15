@@ -54,10 +54,10 @@ without real money, use the free tier (the default) or the staging gateway
 ## Install
 
 ```bash
-npm install @datafund/swarm-provenance@^0.7.0
+npm install @datafund/swarm-provenance@^0.8.0
 ```
 
-If npm has no 0.7.0 yet (`ETARGET`), stop and tell the user. Do not fall back to 0.6.1: it
+If npm has no 0.8.0 yet (`ETARGET`), stop and tell the user. Do not fall back to 0.6.1: it
 has no payment cap and no `verification` field.
 
 Node.js 18 or later, and Node.js 20 or later for x402 payments (they need Web Crypto). For

@@ -3,17 +3,24 @@
 Release notes for `@datafund/swarm-provenance`. Versions before 0.7.0 have no entries here; see
 the git tags (`v0.1.0` to `v0.6.1`).
 
-## Unreleased
+## 0.8.0
+
+This release changes the text of some error messages and adds a field to the signature
+results. Code that matches on the message of a `PaymentRefusedError`, of an error with a
+payment note, or of a signature check in `verification.results` should check the first three
+entries. `valid` and `verified` are computed as before, and no setting is new or required.
+npm releases are now published from a release tag after approval (see "CI and repository").
 
 - A signature by the notary of the other Datafund gateway no longer reads like tampering. When
   a signature recovers to the notary address that the production or staging gateway publishes,
   not to the expected notary, its declared signer is the same address, and its data hash
-  matches, its result in `verification.results` has the new field `signerKnownAs`
-  (`'production'` or `'staging'`, the new exported type `KnownNotary`), and its error names that
-  notary, says that the signature is valid for it, and says to set `notaryAddress` to its
-  address to accept it. `verified` and `valid` stay `false`. In every other case, including a
-  known signer whose declared signer is a different address, the message is the same as before
-  and `signerKnownAs` is absent. `download()` and `downloadDocument()` behave the same.
+  matches, its result in `verification.results` (and the results of `verifyAllSignatures()` and
+  `verifySignature()`) has the new field `signerKnownAs` (`'production'` or `'staging'`, the new
+  exported type `KnownNotary`), and its error names that notary, says that the signature is
+  valid for it, and says to set `notaryAddress` to its address to accept it. Its `valid` stays
+  `false`, and it does not make `verified` true. In every other case, including a known signer
+  whose declared signer is a different address, the message is the same as before and
+  `signerKnownAs` is absent. `download()` and `downloadDocument()` behave the same.
   `verifyAllSignatures()` and `verifySignature()` take a new optional last parameter,
   `expectedSignerSource` (`'option'` or `'gateway'`, the new exported type
   `ExpectedSignerSource`), which only sets the wording of this message. Without it, the message
@@ -25,9 +32,10 @@ the git tags (`v0.1.0` to `v0.6.1`).
   digits, and a scheme, EIP-712 domain name or version, or transfer method that is a number or
   an ASCII string of at most 64 characters that starts with a letter or digit and contains only
   letters, digits, spaces, `.`, `_`, `-`, `(` and `)`. Any other value shows as `?`. An empty
-  asset or recipient shows as `(none)` in a reason, and as `?` in the per-option summary and the
-  wallet-rejection message. This covers the policy summary, the reasons, the before-signing
-  re-check and a signature rejected in the wallet. The refusal text the SDK builds is capped at
+  asset or recipient shows as `(none)` in a reason; an empty recipient shows as `?` in the
+  per-option summary, and an empty asset or recipient as `?` in the wallet-rejection message.
+  This covers the policy summary, the reasons, the before-signing re-check and a signature
+  rejected in the wallet. The refusal text the SDK builds is capped at
   4096 characters; a policy refusal keeps its `Payment refused before signing: ` prefix and the
   network hint (#226) whole. A 402 with well-formed values gives the same message as before.
   `error.refusals` is unchanged: it still holds the offered values as received. (#217)
@@ -43,9 +51,10 @@ the git tags (`v0.1.0` to `v0.6.1`).
   notes: the notes show whole, as do the network hint of a policy refusal, the `(price: …)` of
   a 402 and the Retry-After note of a 429 before them, and the text before those is cut with
   `…`. A `PaymentOutcomeError` keeps its guidance and the price whole and cuts the gateway's
-  message. A `StampError` whose message would go over the cap with the gateway's suggestion,
-  or with a note added after it, places the suggestion, cut to 1024 characters, before those
-  parts and the notes. Well-formed
+  message. A `StampError` that has such notes or parts, and whose message would go over the cap
+  with the gateway's suggestion or with a note added after it, places the suggestion, cut to
+  1024 characters, before those parts and the notes. A `StampError` without them adds the
+  suggestion after the message as before, without a cap. Well-formed
   values give the same fields and messages as before. (#216)
 
 ### Documentation
@@ -67,6 +76,11 @@ the git tags (`v0.1.0` to `v0.6.1`).
   tagged commit, and reports any rule change in that range for the approver. Pushes to `main` now
   run `ci.yml` and the secret scan directly. `RELEASING.md` describes the release steps and the
   required npm trusted-publisher setting. (#250)
+- Development dependencies are updated to clear most `pnpm audit` advisories: `vitest` goes from
+  `^1.2.0` to `^3.2.7`, and `pnpm.overrides` sets `vite` under vitest to `^6.4.6`, `ws` 8 to
+  `^8.23.2`, and `esbuild` and `rollup` under tsup to `0.27.2` and `4.60.3`. `dependencies`,
+  `peerDependencies` and the source code are unchanged. Advisories remain in the test and lint
+  tools; #251 and #252 track the critical and high ones. (#98)
 
 ## 0.7.1
 
