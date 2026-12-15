@@ -6,9 +6,9 @@ the git tags (`v0.1.0` to `v0.6.1`).
 ## 0.8.0
 
 This release changes the text of some error messages and adds a field to the signature
-results. Code that matches on the message of a `PaymentRefusedError`, of an error with a
-payment note, or of a signature check in `verification.results` should check the first three
-entries. `valid` and `verified` are computed as before, and no setting is new or required.
+results. Code that matches on these messages should read the entries below on the signature
+results (#269), the `PaymentRefusedError` messages (#217) and the messages with payment notes
+(#216). `valid` and `verified` are computed as before, and no setting is new or required.
 npm releases are now published from a release tag after approval (see "CI and repository").
 
 - A signature by the notary of the other Datafund gateway no longer reads like tampering. When
