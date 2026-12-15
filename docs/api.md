@@ -403,8 +403,8 @@ staging gateway (`0x54e5e8477D2352dFBCab55B0306bA77038074670`) publish at
 to one of those two addresses, not to the expected notary; its declared `signer` is the same
 address (case-insensitive); and its `data_hash` matches the data. Setting `notaryAddress` (or
 the helpers' `expectedSigner`) to `recoveredAddress` would then make the signature valid.
-`valid` and `verified` stay `false`. In every other case the field is absent and a mismatch
-error is unchanged: `Signature recovers to <recovered>, expected <expected>`. This includes a
+Its `valid` stays `false`, and it does not make `verified` true. In every other case the field
+is absent and a mismatch error is unchanged: `Signature recovers to <recovered>, expected <expected>`. This includes a
 valid signature, an unknown signer, and a known signer whose declared `signer` is a different
 address.
 

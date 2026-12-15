@@ -8,7 +8,8 @@ the git tags (`v0.1.0` to `v0.6.1`).
 This release changes the text of some error messages and adds a field to the signature
 results. Code that matches on these messages should read the entries below on the signature
 results (#269), the `PaymentRefusedError` messages (#217) and the messages with payment notes
-(#216). `valid` and `verified` are computed as before, and no setting is new or required.
+(#216). `valid` and `verified` are computed as before, and no configuration setting is new or
+required.
 npm releases are now published from a release tag after approval (see "CI and repository").
 
 - A signature by the notary of the other Datafund gateway no longer reads like tampering. When
@@ -38,7 +39,8 @@ npm releases are now published from a release tag after approval (see "CI and re
   rejected in the wallet. The refusal text the SDK builds is capped at
   4096 characters; a policy refusal keeps its `Payment refused before signing: ` prefix and the
   network hint (#226) whole. A 402 with well-formed values gives the same message as before.
-  `error.refusals` is unchanged: it still holds the offered values as received. (#217)
+  The `request` values in `error.refusals` are unchanged and hold the offered values as
+  received; the `reasons` strings use the checked values, as described above. (#217)
 - A payment's `transaction` is reported only when the gateway's value is `0x` and 64 hex
   characters, `payer` only when it is an address, and an error's `payment.nonce` only when it
   is `0x` and 64 hex characters, each kept as sent. This applies to `X-Payment-Transaction`,
@@ -54,7 +56,7 @@ npm releases are now published from a release tag after approval (see "CI and re
   message. A `StampError` that has such notes or parts, and whose message would go over the cap
   with the gateway's suggestion or with a note added after it, places the suggestion, cut to
   1024 characters, before those parts and the notes. A `StampError` without them adds the
-  suggestion after the message as before, without a cap. Well-formed
+  suggestion after the message as before, without a cap (#262). Well-formed
   values give the same fields and messages as before. (#216)
 
 ### Documentation
