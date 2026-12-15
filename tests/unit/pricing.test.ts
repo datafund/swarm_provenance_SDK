@@ -5,7 +5,7 @@ import { GatewayConnectionError } from '../../src/errors.js';
 // GET /api/v1/pricing (#124), against a stubbed gateway. The response bodies
 // follow swarm_connect app/api/endpoints/pricing.py on origin/main.
 
-const mockFetch = vi.fn<[string, RequestInit | undefined], Promise<Response>>();
+const mockFetch = vi.fn<(url: string, init: RequestInit | undefined) => Promise<Response>>();
 vi.stubGlobal('fetch', (url: string, init?: RequestInit) => mockFetch(url, init));
 afterAll(() => {
   vi.unstubAllGlobals();

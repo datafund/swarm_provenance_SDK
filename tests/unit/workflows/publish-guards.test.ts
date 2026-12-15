@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Tests the guard steps of .github/workflows/publish.yml (#196): the tip-of-main
-// check (#188), the missing-tag check and the tag push. The test reads the real
-// run text from the workflow and runs it with bash the way GitHub does, against
-// a local bare repository as origin. No network, no new dependency.
+// Tests .github/workflows/publish.yml (#196, #250): a pushed v*.*.* tag
+// publishes, after approval in the `npm` environment, and a manual run never
+// publishes. The test checks the triggers, the permissions and the job layout,
+// and runs the real text of the two tag checks (the tagged commit is on main,
+// the tag equals the package version) with bash the way GitHub does, against a
+// local bare repository as origin. No network, no new dependency.
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const PUBLISH_YML = readFileSync(`${root}.github/workflows/publish.yml`, 'utf8');
@@ -77,8 +79,8 @@ function parseJobSteps(text: string, job: string): Step[] {
     jobEnd++;
   }
   // `defaults:` (run: shell: or working-directory:) at workflow level or under
-  // the job changes how GitHub runs a step that has no shell: key, such as
-  // Tag release. The run tests assume GitHub's own defaults, so refuse it.
+  // the job changes how GitHub runs a step that has no shell: key. The run
+  // tests assume GitHub's own defaults, so refuse it.
   for (let d = 0; d < lines.length; d++) {
     if (/^defaults:/.test(lines[d] ?? '')) fail(d, 'workflow-level "defaults:" is not supported');
   }
@@ -93,8 +95,8 @@ function parseJobSteps(text: string, job: string): Step[] {
     }
     if (l === '    steps:' && stepsAt < 0) stepsAt = d;
   }
-  // On a Windows or macOS runner a step with no shell: key (Tag release) does
-  // not run as `bash -e`, so the run tests would assume the wrong shell.
+  // On a Windows or macOS runner a step with no shell: key does not run as
+  // `bash -e`, so the run tests would assume the wrong shell.
   if (runsOn < 0) throw new Error(`publish.yml: job "${job}" has no "    runs-on:" key`);
   if (!/^ {4}runs-on: ubuntu-\S+$/.test(lines[runsOn] ?? '')) {
     fail(runsOn, `job "${job}" must run on an ubuntu- runner`);
@@ -202,56 +204,243 @@ function findStep(steps: Step[], key: string): Step {
   return found[0] as Step;
 }
 
+// A top-level block (for example `on:`) as its lines without comments: the key
+// line and every following line that is indented, up to the next top-level key.
+function topLevelBlock(text: string, key: string): string[] {
+  const lines = text.split('\n');
+  const start = lines.indexOf(`${key}:`);
+  if (start < 0) throw new Error(`publish.yml: no top-level "${key}:" key`);
+  const block = [lines[start] as string];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i] ?? '';
+    if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+    if (indentOf(l) === 0) break;
+    block.push(l.trimEnd());
+  }
+  return block;
+}
+
+// The names of the jobs under `jobs:`, in file order.
+function jobNames(text: string): string[] {
+  const lines = text.split('\n');
+  const jobs = lines.indexOf('jobs:');
+  if (jobs < 0) throw new Error('publish.yml: no top-level "jobs:" key');
+  const names: string[] = [];
+  for (let i = jobs + 1; i < lines.length; i++) {
+    const l = lines[i] ?? '';
+    if (l.trim() !== '' && !l.trimStart().startsWith('#') && indentOf(l) === 0) break;
+    const m = /^ {2}([a-z-]+):$/.exec(l);
+    if (m) names.push(m[1] as string);
+  }
+  return names;
+}
+
+// A job's own keys (the lines at indent 4 or more before `    steps:`, or the
+// whole job if it has no steps), without comments.
+function jobHeader(text: string, job: string): string[] {
+  const lines = text.split('\n');
+  const start = lines.indexOf(`  ${job}:`);
+  if (start < 0) throw new Error(`publish.yml: no job "${job}"`);
+  const header: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i] ?? '';
+    if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+    if (indentOf(l) <= 2 || l === '    steps:') break;
+    header.push(l.trimEnd());
+  }
+  return header;
+}
+
+// The whole text of a job, comments included, up to the next job.
+function jobText(text: string, job: string): string {
+  const lines = text.split('\n');
+  const start = lines.indexOf(`  ${job}:`);
+  if (start < 0) throw new Error(`publish.yml: no job "${job}"`);
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i] ?? '';
+    if (l.trim() !== '' && !l.trimStart().startsWith('#') && indentOf(l) <= 2) break;
+    out.push(l);
+  }
+  return out.join('\n');
+}
+
 // ---------------------------------------------------------------------------
-// The steps under test and their exact conditions.
+// The jobs, the steps under test and their exact conditions.
 
+const PUSH_ONLY = "github.event_name == 'push'";
+const NOT_DELETED = 'github.event.deleted != true';
+const PUBLISH_JOB_IF = `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && ${NOT_DELETED}`;
 const PUBLISHED_FALSE = "steps.version-check.outputs.published == 'false'";
-const PUBLISHED_TRUE = "steps.version-check.outputs.published == 'true'";
-const IS_TIP = "steps.tip-check.outputs.tip == 'true'";
-const PUBLISH_IF = `${PUBLISHED_FALSE} && ${IS_TIP}`;
-const TAG_RELEASE_IF = `(${PUBLISH_IF}) || steps.tag-check.outputs.missing == 'true'`;
-const GITHUB_SHA = '${{ github.sha }}';
-const VERSION_EXPR = '${{ steps.version-check.outputs.version }}';
 
-const steps = parseJobSteps(PUBLISH_YML, 'publish');
-const tipCheck = findStep(steps, 'tip-check');
-const tagCheck = findStep(steps, 'tag-check');
-const tagRelease = findStep(steps, 'Tag release');
+const buildSteps = parseJobSteps(PUBLISH_YML, 'build');
+const publishSteps = parseJobSteps(PUBLISH_YML, 'publish');
+const onMainCheck = findStep(buildSteps, 'Check that the tagged commit is on main');
+const tagVersionCheck = findStep(buildSteps, 'Check that the tag equals the package version');
 
-describe('publish.yml guard steps: structure (#196)', () => {
-  it('keeps the exact if: conditions', () => {
-    expect(tipCheck.if).toBe(PUBLISHED_FALSE);
-    expect(findStep(steps, 'Publish to npm').if).toBe(PUBLISH_IF);
-    expect(findStep(steps, 'Verify publish').if).toBe(PUBLISH_IF);
-    expect(tagCheck.if).toBe(PUBLISHED_TRUE);
-    expect(tagRelease.if).toBe(TAG_RELEASE_IF);
+describe('publish.yml: triggers and permissions (#250)', () => {
+  it('runs on a pushed v*.*.* tag and by hand, never on a branch push', () => {
+    expect(topLevelBlock(PUBLISH_YML, 'on')).toEqual([
+      'on:',
+      '  push:',
+      "    tags: ['v*.*.*']",
+      '  workflow_dispatch:',
+    ]);
+    expect(PUBLISH_YML).not.toMatch(/^\s*branches:/m);
   });
 
-  it('runs the checks with shell: bash and Tag release with the default shell', () => {
-    expect(tipCheck.shell).toBe('bash');
-    expect(tagCheck.shell).toBe('bash');
-    expect(tagRelease.keys).not.toContain('shell');
+  it('has no ${{ }} expression in the run text of any step', () => {
+    const all = [...buildSteps, ...publishSteps];
+    const runs = all.filter((s) => s.run !== undefined);
+    expect(runs.length).toBeGreaterThanOrEqual(12);
+    for (const s of runs) expect(s.run, `${stepKey(s)} (line ${s.line})`).not.toContain('${{');
+    // Every run: key in the file belongs to a step the reader parsed.
+    expect(PUBLISH_YML.match(/^ {8}run: /gm)).toHaveLength(runs.length);
   });
 
-  it('passes values only through env:, never as ${{ }} in the run text', () => {
-    expect(tipCheck.env).toEqual({ COMMIT_SHA: GITHUB_SHA });
-    expect(tagCheck.env).toEqual({ COMMIT_SHA: GITHUB_SHA, VERSION: VERSION_EXPR });
-    expect(tagRelease.env).toEqual({ VERSION: VERSION_EXPR });
-    for (const s of [tipCheck, tagCheck, tagRelease]) {
-      expect(s.run, stepKey(s)).toBeTypeOf('string');
-      expect(s.run, stepKey(s)).not.toContain('${{');
+  it('gives the workflow read-only access by default', () => {
+    expect(topLevelBlock(PUBLISH_YML, 'permissions')).toEqual(['permissions:', '  contents: read']);
+  });
+
+  it('has the jobs ci, secret-scan, build and publish', () => {
+    expect(jobNames(PUBLISH_YML)).toEqual(['ci', 'secret-scan', 'build', 'publish']);
+    expect(jobHeader(PUBLISH_YML, 'ci')).toEqual([
+      `    if: ${NOT_DELETED}`,
+      '    uses: ./.github/workflows/ci.yml',
+    ]);
+    expect(jobHeader(PUBLISH_YML, 'secret-scan')).toEqual([
+      `    if: ${NOT_DELETED}`,
+      '    uses: ./.github/workflows/secret-scan.yml',
+      '    permissions:',
+      '      contents: read',
+    ]);
+  });
+
+  it('skips every job for the push event of a deleted tag', () => {
+    for (const job of ['ci', 'secret-scan', 'build']) {
+      expect(jobHeader(PUBLISH_YML, job), job).toContain(`    if: ${NOT_DELETED}`);
+    }
+    // publish also needs build, so it is skipped when build is skipped.
+    expect(jobHeader(PUBLISH_YML, 'publish')).toContain(`    if: ${PUBLISH_JOB_IF}`);
+    expect(PUBLISH_YML.match(/^ {4}if: /gm)).toHaveLength(4);
+  });
+
+  it('grants id-token and the npm environment only to the publish job', () => {
+    for (const job of ['ci', 'secret-scan', 'build']) {
+      const header = jobHeader(PUBLISH_YML, job).join('\n');
+      expect(header, job).not.toContain('id-token');
+      expect(header, job).not.toContain('environment');
+      expect(header, job).not.toContain('write');
+    }
+    expect(PUBLISH_YML.match(/^\s*id-token:/gm)).toHaveLength(1);
+    expect(PUBLISH_YML.match(/^\s*environment:/gm)).toHaveLength(1);
+    expect(PUBLISH_YML).not.toMatch(/contents: write/);
+  });
+});
+
+describe('ci.yml and secret-scan.yml: run for pushes to main and development (#250)', () => {
+  // publish.yml no longer runs on a push to main, so these two workflows must
+  // run for it themselves.
+  for (const file of ['ci.yml', 'secret-scan.yml']) {
+    it(file, () => {
+      const text = readFileSync(`${root}.github/workflows/${file}`, 'utf8');
+      const on = topLevelBlock(text, 'on');
+      const push = on.indexOf('  push:');
+      expect(push, file).toBeGreaterThan(0);
+      expect(on[push + 1], file).toBe('    branches: [main, development]');
+      expect(on, file).toContain('  workflow_call:');
+    });
+  }
+});
+
+describe('publish.yml: the publish job (#250)', () => {
+  const header = jobHeader(PUBLISH_YML, 'publish');
+
+  it('runs only for a pushed tag, after ci, the secret scan and the build checks', () => {
+    expect(header).toContain('    needs: [ci, secret-scan, build]');
+    expect(header).toContain(`    if: ${PUBLISH_JOB_IF}`);
+    expect(header).toContain('    runs-on: ubuntu-latest');
+  });
+
+  it('waits for approval in the npm environment', () => {
+    const at = header.indexOf('    environment:');
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(header[at + 1]).toBe('      name: npm');
+  });
+
+  it('has read access and an OIDC token, nothing else', () => {
+    const at = header.indexOf('    permissions:');
+    expect(header.slice(at, at + 3)).toEqual([
+      '    permissions:',
+      '      contents: read',
+      '      id-token: write',
+    ]);
+    expect(header[at + 3] ?? '').not.toMatch(/^ {6}\S/);
+  });
+
+  it('keeps one publish job at a time', () => {
+    const at = header.indexOf('    concurrency:');
+    expect(header.slice(at, at + 3)).toEqual([
+      '    concurrency:',
+      '      group: npm-publish',
+      '      cancel-in-progress: false',
+    ]);
+  });
+
+  it('publishes with provenance on Node 24, without registry-url', () => {
+    const node = publishSteps.find((s) => s.uses === 'actions/setup-node@v4');
+    expect(node).toBeDefined();
+    expect(jobText(PUBLISH_YML, 'publish')).toMatch(/node-version: 24\.x/);
+    expect(PUBLISH_YML).not.toMatch(/^\s*registry-url:/m);
+    const publish = findStep(publishSteps, 'Publish to npm');
+    expect(publish.run).toBe('npm publish --access public --provenance');
+    expect(publish.if).toBe(PUBLISHED_FALSE);
+    expect(findStep(publishSteps, 'Verify publish').if).toBe(PUBLISHED_FALSE);
+  });
+
+  it('skips with a notice when the version is already on npm', () => {
+    const check = findStep(publishSteps, 'version-check');
+    expect(check.run).toContain('published=true');
+    expect(check.run).toContain('::notice::');
+    expect(check.run).toContain('GITHUB_STEP_SUMMARY');
+    expect(check.run).not.toMatch(/exit 1/);
+    const order = publishSteps.map(stepKey);
+    expect(order.indexOf('Publish to npm')).toBe(order.indexOf('version-check') + 1);
+    expect(order.indexOf('Verify publish')).toBe(order.indexOf('Publish to npm') + 1);
+  });
+
+  it('has no tag-creating steps any more', () => {
+    expect(PUBLISH_YML).not.toMatch(/git push/);
+    expect(PUBLISH_YML).not.toMatch(/git tag/);
+  });
+});
+
+describe('publish.yml: the build job (#250)', () => {
+  it('never publishes: it checks the package with npm pack --dry-run', () => {
+    expect(jobText(PUBLISH_YML, 'build')).not.toMatch(/npm publish/);
+    expect(findStep(buildSteps, 'Check the package contents').run).toBe('npm pack --dry-run');
+    expect(PUBLISH_YML.match(/npm publish /g)).toHaveLength(1);
+  });
+
+  it('runs both tag checks only for a push, with shell: bash and no env', () => {
+    for (const s of [onMainCheck, tagVersionCheck]) {
+      expect(s.if, stepKey(s)).toBe(PUSH_ONLY);
+      expect(s.shell, stepKey(s)).toBe('bash');
+      expect(s.env, stepKey(s)).toBeUndefined();
     }
   });
 
-  it('keeps the step order', () => {
-    const order = steps.map(stepKey);
-    const at = (key: string) => order.indexOf(stepKey(findStep(steps, key)));
-    expect(at('tip-check')).toBe(at('version-check') + 1);
-    expect(at('Publish to npm')).toBe(at('tip-check') + 1);
-    expect(at('Verify publish')).toBe(at('Publish to npm') + 1);
-    expect(at('tag-check')).toBeGreaterThan(at('Verify publish'));
-    expect(at('Tag release')).toBeGreaterThan(at('tag-check'));
-    expect(at('Tag release')).toBe(steps.length - 1);
+  it('checks out the full history and runs the tag checks before install, tests and build', () => {
+    const checkout = buildSteps[0] as Step;
+    expect(checkout.uses).toBe('actions/checkout@v4');
+    expect(jobText(PUBLISH_YML, 'build')).toMatch(/fetch-depth: 0/);
+    const order = buildSteps.map(stepKey);
+    const install = order.indexOf('Install dependencies');
+    expect(order.indexOf(stepKey(onMainCheck))).toBe(1);
+    expect(order.indexOf(stepKey(tagVersionCheck))).toBeLessThan(install);
+    for (const later of ['Type check', 'Lint', 'Test', 'Build', 'Check the package contents']) {
+      expect(order.indexOf(later), later).toBeGreaterThan(install);
+    }
   });
 });
 
@@ -346,7 +535,9 @@ describe('publish.yml step reader: fails loudly on a reshaped workflow', () => {
 // ---------------------------------------------------------------------------
 // Running the run text against a local bare repository.
 
-const missingTools = ['git', 'bash'].filter((tool) => spawnSync(tool, ['--version']).status !== 0);
+const missingTools = ['git', 'bash', 'node'].filter(
+  (tool) => spawnSync(tool, ['--version']).status !== 0
+);
 if (missingTools.length > 0 && process.env.CI) {
   throw new Error(
     `publish.yml guard tests need ${missingTools.join(' and ')} on PATH; they are never skipped on CI`
@@ -360,16 +551,15 @@ if (missingTools.length > 0) {
 const describeRun = missingTools.length > 0 ? describe.skip : describe;
 
 const VERSION = '1.2.3';
-const TAG_REF = `refs/tags/v${VERSION}`;
+const TAG = `v${VERSION}`;
+const TAG_REF = `refs/tags/${TAG}`;
 
 interface StepResult {
   status: number | null;
   log: string;
-  output: string;
-  summary: string;
 }
 
-describeRun('publish.yml guard steps: run against a local origin (#196)', () => {
+describeRun('publish.yml tag checks: run against a local origin (#250)', () => {
   const tempDirs: string[] = [];
   let template = '';
   let OLD = '';
@@ -402,6 +592,8 @@ describeRun('publish.yml guard steps: run against a local origin (#196)', () => 
     return dir;
   };
 
+  // origin has main at TIP, with OLD as its parent. DECOY is a commit on
+  // OLD that is not on main.
   beforeAll(() => {
     template = tempDir();
     const origin = join(template, 'origin.git');
@@ -423,254 +615,140 @@ describeRun('publish.yml guard steps: run against a local origin (#196)', () => 
     for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
   });
 
-  // A fresh copy of the template repositories for one test.
+  // A fresh copy of the template repositories for one test. The work
+  // repository has no remote-tracking refs, as after a shallow checkout.
   const repo = () => {
     const dir = tempDir();
     cpSync(template, dir, { recursive: true });
     const work = join(dir, 'work');
-    git(work, 'remote', 'set-url', 'origin', join(dir, 'origin.git'));
     const origin = join(dir, 'origin.git');
+    git(work, 'remote', 'set-url', 'origin', origin);
+    git(work, 'update-ref', '-d', 'refs/remotes/origin/main');
     return {
       dir,
       work,
       git: (...args: string[]) => git(work, ...args),
-      // Deletes main in the bare origin itself: a push cannot delete its HEAD branch.
       deleteMain: () => git(origin, 'update-ref', '-d', 'refs/heads/main'),
     };
   };
 
-  const ENV_VALUES = (commitSha: string): Record<string, string> => ({
-    [GITHUB_SHA]: commitSha,
-    [VERSION_EXPR]: VERSION,
-  });
-
-  // Runs a step's run text as GitHub does: written to a file and passed to
-  // `bash --noprofile --norc -eo pipefail {0}` for `shell: bash`, or to
-  // `bash -e {0}` when the step has no shell (the Linux default).
-  const runStep = (step: Step, work: string, commitSha: string): StepResult => {
-    let shellArgs: string[];
-    if (step.shell === 'bash') shellArgs = ['--noprofile', '--norc', '-eo', 'pipefail'];
-    else if (step.shell === undefined) shellArgs = ['-e'];
-    else throw new Error(`step ${stepKey(step)}: unsupported shell "${step.shell}"`);
+  // Runs a step's run text as GitHub does for `shell: bash`: written to a file
+  // and passed to `bash --noprofile --norc -eo pipefail {0}`, with the
+  // GITHUB_REF and GITHUB_REF_NAME of a tag push.
+  const runStep = (step: Step, work: string, ref: string): StepResult => {
+    if (step.shell !== 'bash') throw new Error(`step ${stepKey(step)}: expected shell: bash`);
     if (step.run === undefined) throw new Error(`step ${stepKey(step)} has no run text`);
-    if (step.run.includes('${{'))
-      throw new Error(`step ${stepKey(step)}: run text has a \${{ }} expression`);
-
     const dir = tempDir();
     const script = join(dir, 'step.sh');
-    const output = join(dir, 'output');
-    const summary = join(dir, 'summary');
     writeFileSync(script, step.run);
-    writeFileSync(output, '');
-    writeFileSync(summary, '');
     const env: NodeJS.ProcessEnv = {
       ...gitEnv(dir),
-      GITHUB_OUTPUT: output,
-      GITHUB_STEP_SUMMARY: summary,
+      GITHUB_REF: ref,
+      GITHUB_REF_NAME: ref.replace(/^refs\/(tags|heads)\//, ''),
     };
-    const values = ENV_VALUES(commitSha);
-    for (const [name, raw] of Object.entries(step.env ?? {})) {
-      if (raw.includes('${{')) {
-        const value = values[raw];
-        if (value === undefined)
-          throw new Error(`step ${stepKey(step)}: no test value for ${name}: ${raw}`);
-        env[name] = value;
-      } else {
-        env[name] = raw;
-      }
-    }
-    const r = spawnSync('bash', [...shellArgs, script], { cwd: work, env, encoding: 'utf8' });
-    return {
-      status: r.status,
-      log: `${r.stdout}${r.stderr}`,
-      output: readFileSync(output, 'utf8'),
-      summary: readFileSync(summary, 'utf8'),
-    };
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+      cwd: work,
+      env,
+      encoding: 'utf8',
+    });
+    return { status: r.status, log: `${r.stdout}${r.stderr}` };
   };
 
-  const notTipWarning = (tip: string) =>
-    `::warning::Skipped publish and tag: a different commit (${tip}) is on main. Its run should publish; if that run failed, was cancelled or did not start, see CLAUDE.md, Releasing.`;
-  const notTipSummary = (sha: string, tip: string) =>
-    `Skipped npm publish and tag: commit ${sha} is not the tip of main (${tip}).\n`;
-  const NO_TIP_ERROR = '::error::Could not read the tip of main from origin.';
-  const TAG_PRESENT = `Tag v${VERSION} is on origin.`;
-  const TAG_AT_TIP_WARNING = `::warning::Version ${VERSION} is on npm but tag v${VERSION} is missing on origin. Tagging this commit, the tip of main.`;
-  const TAG_OFF_TIP_WARNING = `::warning::Tag v${VERSION} is missing on origin, but this commit is not the tip of main. Not tagging.`;
-  const tagOffTipSummary = (sha: string, tip: string) =>
-    `Did not push tag v${VERSION}: it is missing on origin, but commit ${sha} is not the tip of main (${tip}).\n`;
+  const notOnMain = (sha: string) =>
+    `::error::${TAG} (${sha}) is not on main. Only tags on main are published.`;
+  const onMain = (sha: string) => `${TAG} (${sha}) is on main.`;
 
-  describe('tip-check', () => {
-    it('skips an older commit: tip=false, a warning and a summary line', () => {
+  describe('Check that the tagged commit is on main', () => {
+    it('passes a tag on the tip of main', () => {
       const r = repo();
-      const res = runStep(tipCheck, r.work, OLD);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('tip=false\n');
-      expect(res.log).toContain(notTipWarning(TIP));
-      expect(res.summary).toBe(notTipSummary(OLD, TIP));
-    });
-
-    it('publishes the tip commit: tip=true and no summary', () => {
-      const r = repo();
-      const res = runStep(tipCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('tip=true\n');
-      expect(res.log).toContain(`Commit ${TIP} is the tip of main, publishing.`);
-      expect(res.summary).toBe('');
-    });
-
-    it('matches refs/heads/main exactly, not a decoy ref whose name ends in it', () => {
-      const r = repo();
-      r.git('push', '-q', 'origin', `${DECOY}:refs/heads/foo/refs/heads/main`);
-      // The decoy is listed by the plain ls-remote pattern.
-      expect(r.git('ls-remote', 'origin', 'refs/heads/main').split('\n')).toHaveLength(2);
-
-      const tip = runStep(tipCheck, r.work, TIP);
-      expect(tip.status).toBe(0);
-      expect(tip.output).toBe('tip=true\n');
-
-      for (const sha of [OLD, DECOY]) {
-        const res = runStep(tipCheck, r.work, sha);
-        expect(res.status, sha).toBe(0);
-        expect(res.output, sha).toBe('tip=false\n');
-        expect(res.summary, sha).toBe(notTipSummary(sha, TIP));
-      }
-    });
-
-    it('fails when origin has only the decoy and no main', () => {
-      const r = repo();
-      r.git('push', '-q', 'origin', `${DECOY}:refs/heads/foo/refs/heads/main`);
-      r.deleteMain();
-      const res = runStep(tipCheck, r.work, DECOY);
-      expect(res.status).toBe(1);
-      expect(res.log).toContain(NO_TIP_ERROR);
-      expect(res.output).toBe('');
-    });
-
-    it('fails when origin has no main', () => {
-      const r = repo();
-      const empty = join(r.dir, 'empty.git');
-      git(r.dir, 'init', '-q', '--bare', empty);
-      r.git('remote', 'set-url', 'origin', empty);
-      const res = runStep(tipCheck, r.work, TIP);
-      expect(res.status).toBe(1);
-      expect(res.log).toContain(NO_TIP_ERROR);
-      expect(res.output).toBe('');
-      expect(res.summary).toBe('');
-    });
-
-    it('fails with the ls-remote exit code when origin cannot be read (pipefail)', () => {
-      const r = repo();
-      r.git('remote', 'set-url', 'origin', join(r.dir, 'missing.git'));
-      const res = runStep(tipCheck, r.work, TIP);
-      // With `bash -e` alone, awk would succeed and the step would exit 1 with
-      // the ::error:: line. pipefail stops it at the failing ls-remote.
-      expect(res.status).toBe(128);
-      expect(res.log).not.toContain(NO_TIP_ERROR);
-      expect(res.output).toBe('');
-    });
-  });
-
-  describe('tag-check', () => {
-    it('finds a lightweight tag: missing=false', () => {
-      const r = repo();
-      r.git('tag', `v${VERSION}`, OLD);
-      r.git('push', '-q', 'origin', `v${VERSION}`);
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=false\n');
-      expect(res.log).toContain(TAG_PRESENT);
-      expect(res.summary).toBe('');
-    });
-
-    it('finds an annotated tag: missing=false', () => {
-      const r = repo();
-      r.git('tag', '-a', `v${VERSION}`, '-m', 'annotated', OLD);
-      r.git('push', '-q', 'origin', `v${VERSION}`);
-      expect(r.git('ls-remote', 'origin', `${TAG_REF}*`)).toContain(`${TAG_REF}^{}`);
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=false\n');
-      expect(res.log).toContain(TAG_PRESENT);
-    });
-
-    it('looks up the tag before main: a present tag passes without main', () => {
-      const r = repo();
-      r.git('tag', `v${VERSION}`, OLD);
-      r.git('push', '-q', 'origin', `v${VERSION}`);
-      r.deleteMain();
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=false\n');
-    });
-
-    it('repairs a missing tag at the tip: missing=true and no summary', () => {
-      const r = repo();
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=true\n');
-      expect(res.log).toContain(TAG_AT_TIP_WARNING);
-      expect(res.summary).toBe('');
-    });
-
-    it('does not tag off the tip: missing=false, a warning and a summary line', () => {
-      const r = repo();
-      const res = runStep(tagCheck, r.work, OLD);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=false\n');
-      expect(res.log).toContain(TAG_OFF_TIP_WARNING);
-      expect(res.summary).toBe(tagOffTipSummary(OLD, TIP));
-    });
-
-    it('treats a decoy ref whose name ends in the tag ref as a missing tag', () => {
-      const r = repo();
-      r.git('push', '-q', 'origin', `${DECOY}:refs/heads/x/${TAG_REF}`);
-      expect(r.git('ls-remote', 'origin', TAG_REF)).toContain(`refs/heads/x/${TAG_REF}`);
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(0);
-      expect(res.output).toBe('missing=true\n');
-    });
-
-    it('matches main exactly when the tag is missing', () => {
-      const r = repo();
-      r.git('push', '-q', 'origin', `${DECOY}:refs/heads/foo/refs/heads/main`);
-      const tip = runStep(tagCheck, r.work, TIP);
-      expect(tip.output).toBe('missing=true\n');
-      const decoy = runStep(tagCheck, r.work, DECOY);
-      expect(decoy.output).toBe('missing=false\n');
-      expect(decoy.summary).toBe(tagOffTipSummary(DECOY, TIP));
-    });
-
-    it('fails when the tag is missing and origin has no main', () => {
-      const r = repo();
-      r.deleteMain();
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(1);
-      expect(res.log).toContain(NO_TIP_ERROR);
-      expect(res.output).toBe('');
-    });
-
-    it('fails with the ls-remote exit code when origin cannot be read (pipefail)', () => {
-      const r = repo();
-      r.git('remote', 'set-url', 'origin', join(r.dir, 'missing.git'));
-      const res = runStep(tagCheck, r.work, TIP);
-      expect(res.status).toBe(128);
-      expect(res.output).toBe('');
-    });
-  });
-
-  describe('Tag release', () => {
-    it('pushes the tag for the checked-out tip commit, after which tag-check finds it', () => {
-      const r = repo();
-      r.git('checkout', '-q', '--detach', TIP);
-      expect(runStep(tagCheck, r.work, TIP).output).toBe('missing=true\n');
-
-      const res = runStep(tagRelease, r.work, TIP);
+      r.git('tag', TAG, TIP);
+      const res = runStep(onMainCheck, r.work, TAG_REF);
       expect(res.status, res.log).toBe(0);
-      expect(r.git('ls-remote', 'origin', TAG_REF)).toBe(`${TIP}\t${TAG_REF}`);
+      expect(res.log).toContain(onMain(TIP));
+    });
 
-      const again = runStep(tagCheck, r.work, TIP);
-      expect(again.output).toBe('missing=false\n');
-      expect(again.log).toContain(TAG_PRESENT);
+    it('passes a tag on an older commit of main', () => {
+      const r = repo();
+      r.git('tag', TAG, OLD);
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status, res.log).toBe(0);
+      expect(res.log).toContain(onMain(OLD));
+    });
+
+    it('resolves an annotated tag to its commit', () => {
+      const r = repo();
+      r.git('tag', '-a', TAG, '-m', 'annotated', TIP);
+      expect(r.git('rev-parse', TAG_REF)).not.toBe(TIP);
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status, res.log).toBe(0);
+      expect(res.log).toContain(onMain(TIP));
+    });
+
+    it('fails a tag on a commit that is not on main', () => {
+      const r = repo();
+      r.git('tag', TAG, DECOY);
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status).toBe(1);
+      expect(res.log).toContain(notOnMain(DECOY));
+    });
+
+    it('fails a tag that is not on main even when a decoy branch ends in heads/main', () => {
+      const r = repo();
+      r.git('push', '-q', 'origin', `${DECOY}:refs/heads/foo/refs/heads/main`);
+      r.git('tag', TAG, DECOY);
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status).toBe(1);
+      expect(res.log).toContain(notOnMain(DECOY));
+    });
+
+    it('fails when origin has no main (the fetch fails)', () => {
+      const r = repo();
+      r.git('tag', TAG, TIP);
+      r.deleteMain();
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status).not.toBe(0);
+      expect(res.log).not.toContain(onMain(TIP));
+    });
+
+    it('fails when the tag does not exist locally', () => {
+      const r = repo();
+      const res = runStep(onMainCheck, r.work, TAG_REF);
+      expect(res.status).not.toBe(0);
+      expect(res.log).not.toContain('is on main');
+    });
+  });
+
+  describe('Check that the tag equals the package version', () => {
+    const withVersion = (version: string) => {
+      const dir = tempDir();
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version }));
+      return dir;
+    };
+
+    it('passes when the tag is v + the package.json version', () => {
+      const res = runStep(tagVersionCheck, withVersion(VERSION), TAG_REF);
+      expect(res.status, res.log).toBe(0);
+      expect(res.log).toContain(`Tag ${TAG} matches the package.json version ${VERSION}.`);
+    });
+
+    it('fails when the versions differ', () => {
+      const res = runStep(tagVersionCheck, withVersion('1.2.4'), TAG_REF);
+      expect(res.status).toBe(1);
+      expect(res.log).toContain(
+        `::error::Tag ${TAG} does not match the package.json version 1.2.4. The tag must be v1.2.4.`
+      );
+    });
+
+    it('fails when the tag has a suffix the version does not have', () => {
+      const res = runStep(tagVersionCheck, withVersion(VERSION), `${TAG_REF}-rc.1`);
+      expect(res.status).toBe(1);
+      expect(res.log).toContain(`::error::Tag ${TAG}-rc.1 does not match`);
+    });
+
+    it('fails when the tag has no leading v', () => {
+      const res = runStep(tagVersionCheck, withVersion(VERSION), `refs/tags/${VERSION}`);
+      expect(res.status).toBe(1);
+      expect(res.log).toContain(`::error::Tag ${VERSION} does not match`);
     });
   });
 });

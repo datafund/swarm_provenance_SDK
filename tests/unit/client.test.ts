@@ -806,8 +806,7 @@ describe('ProvenanceClient', () => {
       expect(result.reference).toBe('fe'.padEnd(64, '0'));
 
       // Verify the query string included sign=notary
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const callUrl = mockFetch.mock.calls[0][0] as string;
+      const callUrl = mockFetch.mock.calls[0]![0] as string;
       expect(callUrl).toContain('sign=notary');
     });
   });
@@ -1010,7 +1009,7 @@ describe('ProvenanceClient', () => {
   describe('payment modes', () => {
     function getRequestHeaders(): Headers {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      return mockFetch.mock.calls[0][1].headers as Headers;
+      return mockFetch.mock.calls[0]![1].headers as Headers;
     }
 
     it('should send X-Payment-Mode: free header by default', async () => {

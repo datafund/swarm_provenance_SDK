@@ -1,8 +1,29 @@
 name: Publish to npm
 
+# Publishes @datafund/swarm-provenance to npm with trusted publishing (OIDC).
+# No npm token is stored. npm trusts this workflow file (publish.yml); renaming
+# it breaks publishing. Release steps: RELEASING.md.
+#
+# - A pushed tag vX.Y.Z on a commit that is on main publishes that commit,
+#   after a required reviewer approves the `npm` environment.
+# - A manual run builds and checks the package. It never publishes.
+#
+# The check that the tag is on main guards against mistakes, not against a
+# person with write access: a tag on another branch with an edited publish.yml
+# would skip the check. The release gates are the `npm` environment's required
+# reviewer, the npm trusted-publisher setting that names that environment
+# (RELEASING.md, "One-time setup"), and the tag ruleset "Release tags", which
+# lets only repository admins create, update or delete v* tags.
+#
+# Every job has `if: github.event.deleted != true`. The push event for a
+# deleted tag has `deleted: true`. If GitHub starts this workflow for a deleted
+# v* tag, every job is skipped instead of failing on a checkout of a ref that
+# no longer exists. For a manual run `deleted` is not set, so the jobs run.
+
 on:
   push:
-    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
 
 # Jobs get read-only access unless they set their own permissions.
 permissions:
@@ -13,39 +34,42 @@ jobs:
   # 2.30.0, 2.31.0 and 2.32.0 payment tests, and the actionlint check of the
   # workflows. It runs for this commit and with read-only access.
   ci:
+    if: github.event.deleted != true
     uses: ./.github/workflows/ci.yml
 
-  # The gitleaks scan of the pushed range, with read-only access.
-  # secret-scan.yml does not run on its own for a push to main.
+  # The gitleaks scan, with read-only access. For a tag it scans the commits
+  # since the previous release tag. For a manual run it scans the whole
+  # history of the chosen branch.
   secret-scan:
+    if: github.event.deleted != true
     uses: ./.github/workflows/secret-scan.yml
     permissions:
       contents: read
 
-  publish:
-    # Publish only if the full ci.yml matrix and the secret scan passed for
-    # this commit.
-    needs: [ci, secret-scan]
+  build:
+    name: Build and check
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
-
-    # Only one publish job runs at a time. The group is on this job, not on
-    # the workflow, so the matrix and the scan still run for every push. The
-    # group does not keep push order, so the job publishes and tags only if its
-    # commit is still the tip of main (tip-check step, #188).
-    # No `queue: max`: GitHub accepting the key is not checked on a real run,
-    # and an invalid publish.yml would stop publishing and the main scan (#187).
-    # See CLAUDE.md, Releasing, for every case where nothing publishes and its
-    # recovery.
-    concurrency:
-      group: npm-publish
-      cancel-in-progress: false
-
-    permissions:
-      contents: write
-      id-token: write
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Catches a tag pushed on the wrong commit: the tagged commit must be
+      # the tip of main or an ancestor of it. Not a security boundary (see the
+      # top of this file).
+      - name: Check that the tagged commit is on main
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          commit=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} (${commit}) is not on main. Only tags on main are published."
+            exit 1
+          fi
+          echo "${GITHUB_REF_NAME} (${commit}) is on main."
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -55,6 +79,18 @@ jobs:
         with:
           node-version: 24.x
           cache: 'pnpm'
+
+      # The tag must be "v" followed by the version in package.json.
+      - name: Check that the tag equals the package version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the package.json version ${version}. The tag must be v${version}."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches the package.json version ${version}."
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -71,8 +107,63 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # Lists the files the package would contain. It does not contact the
+      # registry, so it also passes for a version that is already on npm.
+      - name: Check the package contents
+        run: npm pack --dry-run
+
+  publish:
+    # Publish only for a pushed tag, and only if the full ci.yml matrix, the
+    # secret scan and the build checks passed for this commit.
+    needs: [ci, secret-scan, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted != true
+    runs-on: ubuntu-latest
+
+    # The job waits until a required reviewer of the `npm` environment
+    # approves it. The environment allows deployments only from v*.*.* tags.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@datafund/swarm-provenance
+
+    # Only one publish job runs at a time. GitHub keeps at most one pending
+    # job per group: if a second publish job joins while one is pending, the
+    # pending one is cancelled. So push one release tag at a time; re-run a
+    # cancelled run (RELEASING.md).
+    # No `queue: max`: GitHub accepting the key is not checked on a real run,
+    # and an invalid publish.yml would stop publishing (#187).
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      # Node 24 (npm 11) is needed for trusted publishing. Do not set
+      # registry-url: it makes npm send a token instead of the OIDC token.
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      # A re-run after a successful publish finds the version on npm and
+      # skips the publish with a notice instead of failing.
       - name: Check if version already published
         id: version-check
+        shell: bash
         run: |
           PACKAGE_VERSION=$(node -p "require('./package.json').version")
           PACKAGE_NAME=$(node -p "require('./package.json').name")
@@ -81,53 +172,24 @@ jobs:
 
           if npm view "${PACKAGE_NAME}@${PACKAGE_VERSION}" version 2>/dev/null; then
             echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "Version ${PACKAGE_VERSION} already published, skipping."
+            echo "::notice::Version ${PACKAGE_VERSION} is already on npm. Skipped the publish."
+            echo "Skipped npm publish: ${PACKAGE_NAME}@${PACKAGE_VERSION} is already on npm." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
             echo "Version ${PACKAGE_VERSION} not yet published."
           fi
 
-      # Run as late as possible, right before publishing, so the answer is
-      # current. If a newer commit is on main, skip publish and tag: that
-      # commit's own run should publish. A push that starts no run (a skip
-      # marker such as `[skip ci]`, or a push made with GITHUB_TOKEN) publishes
-      # nothing. This workflow has no workflow_dispatch, so the only recovery
-      # is a new commit merged to main through a pull request, without a skip
-      # marker (see CLAUDE.md, Releasing).
-      # Fail if the tip cannot be read. `shell: bash` sets pipefail, so a
-      # failing ls-remote stops the step.
-      - name: Check that this commit is still the tip of main
-        id: tip-check
-        if: steps.version-check.outputs.published == 'false'
-        shell: bash
-        env:
-          COMMIT_SHA: ${{ github.sha }}
-        run: |
-          TIP_SHA=$(git ls-remote origin refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
-          if [ -z "$TIP_SHA" ]; then
-            echo "::error::Could not read the tip of main from origin."
-            exit 1
-          fi
-          if [ "$TIP_SHA" = "$COMMIT_SHA" ]; then
-            echo "tip=true" >> "$GITHUB_OUTPUT"
-            echo "Commit ${COMMIT_SHA} is the tip of main, publishing."
-          else
-            echo "tip=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Skipped publish and tag: a different commit (${TIP_SHA}) is on main. Its run should publish; if that run failed, was cancelled or did not start, see CLAUDE.md, Releasing."
-            echo "Skipped npm publish and tag: commit ${COMMIT_SHA} is not the tip of main (${TIP_SHA})." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Publish to npm
-        if: steps.version-check.outputs.published == 'false' && steps.tip-check.outputs.tip == 'true'
+        if: steps.version-check.outputs.published == 'false'
         run: npm publish --access public --provenance
 
       - name: Verify publish
-        if: steps.version-check.outputs.published == 'false' && steps.tip-check.outputs.tip == 'true'
+        if: steps.version-check.outputs.published == 'false'
+        env:
+          PACKAGE_NAME: ${{ steps.version-check.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.version-check.outputs.version }}
         run: |
           echo "Waiting for npm registry to propagate..."
-          PACKAGE_NAME="${{ steps.version-check.outputs.name }}"
-          PACKAGE_VERSION="${{ steps.version-check.outputs.version }}"
-
           for i in 1 2 3 4 5 6; do
             sleep 10
             if npm view "${PACKAGE_NAME}@${PACKAGE_VERSION}" version 2>/dev/null; then
@@ -138,44 +200,3 @@ jobs:
           done
 
           echo "::warning::Package published but not yet visible on npm registry after 60s. It may take a few more minutes to propagate."
-
-      # If an earlier run published this version but its tag push failed, a
-      # re-run or a later push skips the publish steps. Push the missing tag
-      # then, but only from the tip of main. Never publish here. Fail if
-      # origin cannot be read.
-      - name: Check for a missing release tag
-        id: tag-check
-        if: steps.version-check.outputs.published == 'true'
-        shell: bash
-        env:
-          COMMIT_SHA: ${{ github.sha }}
-          VERSION: ${{ steps.version-check.outputs.version }}
-        run: |
-          TAG_REF="refs/tags/v${VERSION}"
-          TAG_SHA=$(git ls-remote origin "$TAG_REF" | awk -v ref="$TAG_REF" '$2 == ref {print $1}')
-          if [ -n "$TAG_SHA" ]; then
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-            echo "Tag v${VERSION} is on origin."
-            exit 0
-          fi
-          TIP_SHA=$(git ls-remote origin refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
-          if [ -z "$TIP_SHA" ]; then
-            echo "::error::Could not read the tip of main from origin."
-            exit 1
-          fi
-          if [ "$TIP_SHA" = "$COMMIT_SHA" ]; then
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Version ${VERSION} is on npm but tag v${VERSION} is missing on origin. Tagging this commit, the tip of main."
-          else
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Tag v${VERSION} is missing on origin, but this commit is not the tip of main. Not tagging."
-            echo "Did not push tag v${VERSION}: it is missing on origin, but commit ${COMMIT_SHA} is not the tip of main (${TIP_SHA})." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Tag release
-        if: (steps.version-check.outputs.published == 'false' && steps.tip-check.outputs.tip == 'true') || steps.tag-check.outputs.missing == 'true'
-        env:
-          VERSION: ${{ steps.version-check.outputs.version }}
-        run: |
-          git tag "v${VERSION}"
-          git push origin "v${VERSION}"

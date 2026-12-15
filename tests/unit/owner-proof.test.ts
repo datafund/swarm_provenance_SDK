@@ -23,7 +23,8 @@ const GATEWAY = 'http://gateway.test';
 const STAMP = 'AbCdEf'.padEnd(64, 'a');
 const REFERENCE = 'b'.repeat(64);
 
-const mockFetch = vi.fn<[string | URL | Request, RequestInit | undefined], Promise<Response>>();
+const mockFetch =
+  vi.fn<(input: string | URL | Request, init: RequestInit | undefined) => Promise<Response>>();
 vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => mockFetch(input, init));
 afterAll(() => {
   vi.unstubAllGlobals();

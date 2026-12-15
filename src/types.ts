@@ -1,3 +1,5 @@
+import type { KnownNotary } from './notaries.js';
+
 /**
  * Wallet interface for x402 payment signing.
  * Compatible with viem's WalletClient extended with publicActions, or
@@ -233,6 +235,15 @@ export interface SignatureCheck {
   dataHashValid: boolean;
   /** Address the signature recovers to, if it recovered */
   recoveredAddress?: string;
+  /**
+   * Set when the signature is not valid only because it is by another known
+   * Datafund notary: it recovers to the published notary address of the
+   * production or staging gateway, the declared signer is the same, and the
+   * data hash matches. Pinning `notaryAddress` to `recoveredAddress` would make
+   * it valid. Absent for an unknown signer and for a valid signature. `valid`
+   * stays false (#269).
+   */
+  signerKnownAs?: KnownNotary;
   /** Why the signature is not valid */
   error?: string;
 }
@@ -324,7 +335,8 @@ export interface SignedDocument {
 export interface PaymentReceipt {
   /**
    * Settlement transaction, from the gateway's receipt headers. Absent when the
-   * gateway did not send one (e.g. a browser, when CORS hides the headers).
+   * gateway did not send one (e.g. a browser, when CORS hides the headers), or
+   * sent one that is not `0x` and 64 hex characters (#216).
    */
   transaction?: string;
   /**
@@ -333,7 +345,7 @@ export interface PaymentReceipt {
    * whichever x402 version paid (#159); CAIP-2 with x402 v1's removal (#210).
    */
   network?: string;
-  /** Paying address, from the gateway's receipt */
+  /** Paying address, from the gateway's receipt; absent when it is not an address (#216) */
   payer?: string;
   /**
    * Amount the SDK signed, in the token's smallest unit (integer string, e.g.

@@ -2,7 +2,7 @@
 export interface PaymentAttempt {
   /** The request carried a signed payment authorization */
   paymentSent: true;
-  /** Settlement transaction, if the gateway reported one */
+  /** Settlement transaction, if the gateway reported one that is `0x` and 64 hex characters (#216) */
   transaction?: string;
   /** Gateway-reported payment status, if any */
   status?: string;
@@ -12,7 +12,7 @@ export interface PaymentAttempt {
    * whichever x402 version paid (#159); CAIP-2 with x402 v1's removal (#210).
    */
   network?: string;
-  /** Paying address, from the gateway's receipt, if it sent one */
+  /** Paying address, from the gateway's receipt, if it sent one that is an address (#216) */
   payer?: string;
   /**
    * Amount the SDK signed, in the token's smallest unit (integer string): the
@@ -36,7 +36,10 @@ export interface PaymentAttempt {
    * first result instead.
    */
   idempotencyKey?: string;
-  /** Payment authorization nonce, when the gateway could not tell whether it settled */
+  /**
+   * Payment authorization nonce, when the gateway could not tell whether it
+   * settled and sent a well-formed one (`0x` and 64 hex characters, #216)
+   */
   nonce?: string;
   /**
    * Stamp the upload used. Pass it back as `stampId` together with

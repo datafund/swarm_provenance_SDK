@@ -1,6 +1,6 @@
 import type { PaymentRequest, PaymentWallet, X402PaymentConfig } from './types.js';
 import { PaymentConfigurationError, PaymentRefusedError } from './errors.js';
-import { isAddress, base64ToBytes, bytesToBase64 } from './utils.js';
+import { isAddress, base64ToBytes, bytesToBase64, capText, KEPT_TEXT_START, MAX_ERROR_TEXT } from './utils.js';
 
 /**
  * The networks the SDK knows, one record each: the x402 v1 name, the v2
@@ -56,6 +56,64 @@ export function networkName(id: unknown, policy?: PaymentPolicy): string | undef
   const known = NETWORK_BY_ID.get(id);
   if (known) return known.name;
   return V1_NAME.test(id) || CAIP2.test(id) ? id : undefined;
+}
+
+/** Longest amount read from the gateway, in digits: more than any token supply (2^256 has 78) */
+export const MAX_AMOUNT_DIGITS = 78;
+
+/** An amount in a token's smallest unit: an integer string of 1-78 digits */
+export const ATOMIC_AMOUNT = new RegExp(`^\\d{1,${MAX_AMOUNT_DIGITS}}$`);
+
+/*
+ * Gateway values as error messages show them (#217). A 402 is untrusted and
+ * has no size limit, so a value is shown only when it is well formed, as
+ * describePrice() shows prices; anything else shows as '?'. A well-formed
+ * value is shown exactly as the gateway sent it.
+ */
+
+/** A network the gateway named, as sent, when networkName() accepts it; else '?' */
+export function shownNetwork(id: unknown): string {
+  return networkName(id) !== undefined ? (id as string) : '?';
+}
+
+/** An address the gateway sent, when it is one (0x and 40 hex); else '?' */
+export function shownAddress(value: unknown): string {
+  return isAddress(value) ? (value as string) : '?';
+}
+
+/** An amount the gateway sent, when it is 1-78 decimal digits; else '?' */
+export function shownAmount(value: unknown): string {
+  return typeof value === 'string' && ATOMIC_AMOUNT.test(value) ? value : '?';
+}
+
+/**
+ * A short label: ASCII letters, digits, space, '.', '_', '-', '(' or ')', at
+ * most 64 characters, starting with a letter or digit. Parentheses allow
+ * token names such as "USD Coin (PoS)".
+ */
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/;
+
+/**
+ * A label the gateway sent (scheme, EIP-712 domain name or version, transfer
+ * method) as JSON, as messages always quoted it: a string matching LABEL or a
+ * finite number. Anything else is '?'.
+ */
+function shownLabel(value: unknown): string {
+  return (typeof value === 'string' && LABEL.test(value)) || (typeof value === 'number' && Number.isFinite(value))
+    ? JSON.stringify(value)
+    : '?';
+}
+
+/** Prefix of every policy refusal's message */
+const REFUSED = 'Payment refused before signing: ';
+
+/**
+ * A refusal message: the prefix, `text` and an optional `suffix`, at most
+ * MAX_ERROR_TEXT characters. `text` is cut to make room, so the prefix and
+ * the suffix always show whole (#217).
+ */
+function refusedMessage(text: string, suffix = ''): string {
+  return `${REFUSED}${capText(text, MAX_ERROR_TEXT - REFUSED.length - suffix.length)}${suffix}`;
 }
 
 /** Known network records by any of their identifiers (v1 name or v2 CAIP-2) */
@@ -329,21 +387,21 @@ export function checkPaymentRequest(
 ): string[] {
   const reasons: string[] = [];
   if (amountConflict(requirement)) reasons.push('amount and maxAmountRequired disagree');
-  if (request.scheme !== 'exact') reasons.push(`scheme ${JSON.stringify(request.scheme)} is not 'exact'`);
+  if (request.scheme !== 'exact') reasons.push(`scheme ${shownLabel(request.scheme)} is not 'exact'`);
 
   // The network must be the one configured for this x402 version: an option
   // naming the other version's network has no registered scheme
   const configured = policy.networkByVersion.get(request.x402Version);
   if (request.network !== configured) {
     reasons.push(
-      `network ${JSON.stringify(request.network)} is not the configured x402 v${request.x402Version} network ${JSON.stringify(configured ?? '(none)')}`
+      `network ${shownNetwork(request.network) === '?' ? '?' : JSON.stringify(request.network)} is not the configured x402 v${request.x402Version} network ${JSON.stringify(configured ?? '(none)')}`
     );
   } else {
     const expected = policy.networks.get(request.network);
     if (expected === undefined) {
       reasons.push(`no known USDC on ${request.network}: set payment.asset`);
     } else if (request.asset.toLowerCase() !== expected.toLowerCase()) {
-      reasons.push(`asset ${request.asset || '(none)'} is not the expected ${expected}`);
+      reasons.push(`asset ${request.asset ? shownAddress(request.asset) : '(none)'} is not the expected ${expected}`);
     } else {
       const reason = domainMismatch(extra, policy.domains.get(request.network));
       if (reason) reasons.push(reason);
@@ -351,13 +409,15 @@ export function checkPaymentRequest(
   }
 
   if (!/^\d+$/.test(request.amount)) {
-    reasons.push(`amount ${JSON.stringify(request.amount)} is not an integer`);
+    reasons.push(`amount ${shownAmount(request.amount)} is not an integer`);
   } else if (BigInt(request.amount) > policy.maxAtomic) {
-    reasons.push(`amount ${formatAtomic(BigInt(request.amount), policy.decimals)} exceeds maxAmount ${policy.maxAmount}`);
+    // More than MAX_AMOUNT_DIGITS digits is not formatted: the 402 has no size limit
+    const shown = ATOMIC_AMOUNT.test(request.amount) ? formatAtomic(BigInt(request.amount), policy.decimals) : '?';
+    reasons.push(`amount ${shown} exceeds maxAmount ${policy.maxAmount}`);
   }
 
   if (policy.payTo && !policy.payTo.has(request.payTo.toLowerCase())) {
-    reasons.push(`recipient ${request.payTo || '(none)'} is not in payment.payTo`);
+    reasons.push(`recipient ${request.payTo ? shownAddress(request.payTo) : '(none)'} is not in payment.payTo`);
   }
 
   if (!(request.maxTimeoutSeconds > 0 && request.maxTimeoutSeconds <= policy.maxTimeoutSeconds)) {
@@ -367,7 +427,7 @@ export function checkPaymentRequest(
   // Permit2 (the other v2 transfer method) can sign a standing token approval
   const method = extra?.['assetTransferMethod'];
   if (method !== undefined && method !== 'eip3009') {
-    reasons.push(`transfer method ${JSON.stringify(method)} is not 'eip3009'`);
+    reasons.push(`transfer method ${shownLabel(method)} is not 'eip3009'`);
   }
   return reasons;
 }
@@ -387,7 +447,7 @@ function domainMismatch(extra: Record<string, unknown> | undefined, expected: As
     return `no EIP-712 domain (extra.name and extra.version) for the asset; expected ${JSON.stringify(expected.name)} version ${JSON.stringify(expected.version)}`;
   }
   if (name !== expected.name || version !== expected.version) {
-    return `EIP-712 domain ${JSON.stringify(name)} version ${JSON.stringify(version)} is not the expected ${JSON.stringify(expected.name)} version ${JSON.stringify(expected.version)}`;
+    return `EIP-712 domain ${shownLabel(name)} version ${shownLabel(version)} is not the expected ${JSON.stringify(expected.name)} version ${JSON.stringify(expected.version)}`;
   }
   return undefined;
 }
@@ -505,7 +565,7 @@ export async function createX402Transport(
         state.approved = request;
         return Promise.resolve();
       }
-      state.refusal = new PaymentRefusedError(`Payment refused before signing: ${reasons.join('; ')}`, [{ request, reasons }]);
+      state.refusal = new PaymentRefusedError(refusedMessage(reasons.join('; ')), [{ request, reasons }]);
       return Promise.resolve({ abort: true as const, reason: state.refusal.message });
     });
     client.onPaymentCreationFailure((context) => {
@@ -634,13 +694,18 @@ async function policePaymentRequired(response: Response, policy: PaymentPolicy, 
 
   if (!chosen) {
     const summary = refusals
-      .map(({ request, reasons }) => `${request.amount || '?'} on ${request.network || '?'} to ${request.payTo || '?'}: ${reasons.join('; ')}`)
+      .map(
+        ({ request, reasons }) =>
+          `${shownAmount(request.amount)} on ${shownNetwork(request.network)} to ${shownAddress(request.payTo)}: ${reasons.join('; ')}`
+      )
       .join(' | ');
     const hint = networkMismatchHint(refusals, policy);
-    throw new PaymentRefusedError(
-      `Payment refused before signing: ${summary || 'no payment options offered'}${hint ? `. ${hint}` : ''}`,
-      refusals
-    );
+    // Only validated gateway values, capped with the hint kept whole (#217)
+    const suffix = hint ? `. ${hint}` : '';
+    const refused = new PaymentRefusedError(refusedMessage(summary || 'no payment options offered', suffix), refusals);
+    // A note appended later keeps the hint whole too (#216)
+    if (suffix) KEPT_TEXT_START.set(refused, refused.message.length - suffix.length);
+    throw refused;
   }
 
   // Only the approved option reaches the library, so it cannot select another

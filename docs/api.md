@@ -278,6 +278,12 @@ or is malformed, is replaced by the signed network, so `network` is always a v1 
 price message differs: it shows a CAIP-2 ID with no known v1 name as the 402 sent it. `network`
 changes to CAIP-2 with the removal of x402 v1 (#210).
 
+`transaction` is set only when the gateway's value is `0x` and 64 hex characters, and `payer`
+only when it is an address (`0x` and 40 hex characters), both in any case and kept as sent
+(#216). The transaction comes from `X-Payment-Transaction`, else the receipt header; a
+malformed header value is skipped and the receipt's is used. A malformed value is left out, as
+the gateway's `"unknown"` placeholder is, so the receipt never holds other gateway text.
+
 **Errors:**
 
 | Error | Code | When |
@@ -376,6 +382,7 @@ interface SignatureCheck {
   valid: boolean;              // verifies against the expected signer
   dataHashValid: boolean;      // data_hash matches this document's data
   recoveredAddress?: string;
+  signerKnownAs?: KnownNotary; // 'production' | 'staging': signed by that known Datafund notary instead (#269)
   error?: string;              // why it is not valid
 }
 ```
@@ -387,6 +394,33 @@ signature entries with an empty, missing or malformed `signature` value, other s
 changed data, and no expected address. `verified` is `undefined` when the document carries
 no signatures at all (missing or empty `signatures` list) or with `verify: false`, so
 check `verified === true`, never `verified !== false`.
+
+**A signature by the other Datafund gateway's notary (#269):** the SDK knows the notary
+addresses that the production gateway (`0x085656cBb5548B07295d2FeBD2fFCEe596c3c63A`) and the
+staging gateway (`0x54e5e8477D2352dFBCab55B0306bA77038074670`) publish at
+`/api/v1/notary/info`. A signature gets `signerKnownAs` (type `KnownNotary`: `'production'` or
+`'staging'`) and an error that names that notary only when all of these are true: it recovers
+to one of those two addresses, not to the expected notary; its declared `signer` is the same
+address (case-insensitive); and its `data_hash` matches the data. Setting `notaryAddress` (or
+the helpers' `expectedSigner`) to `recoveredAddress` would then make the signature valid.
+Its `valid` stays `false`, and it does not make `verified` true. In every other case the field
+is absent and a mismatch error is unchanged: `Signature recovers to <recovered>, expected <expected>`. This includes a
+valid signature, an unknown signer, and a known signer whose declared `signer` is a different
+address.
+
+The error has one of these three forms, by where the expected address came from. Both
+addresses are lowercase; `<name>` is `production` or `staging`:
+
+- From the gateway (`expectedSignerSource: 'gateway'`):
+  `Signed by the <name> gateway notary (<recovered>), not by the notary of the gateway you are reading from (<expected>). The signature is valid for that notary. Set notaryAddress to <recovered> to accept it.`
+- From `notaryAddress` (`'option'`):
+  `Signed by the <name> gateway notary (<recovered>), not by the notary set in notaryAddress (<expected>). The signature is valid for that notary. Set notaryAddress to <recovered> to accept it.`
+- From a direct `verifyAllSignatures()` or `verifySignature()` call without a source:
+  `Signed by the <name> gateway notary (<recovered>), not by the expected notary (<expected>). The signature is valid for that notary. Pass <recovered> as the expected signer to accept it.`
+
+When the expected address is itself a known notary, `, the <expected name> gateway notary`
+follows the description, for example `not by the notary of the gateway you are reading from,
+the production gateway notary (<expected>)`.
 
 **Errors:**
 
@@ -675,6 +709,26 @@ interface PaymentAttempt {
 }
 ```
 
+`transaction`, `payer` and `nonce` follow the receipt's rules (#216): the transaction from
+`X-Payment-Transaction`, else the receipt header, else the error body (`detail.transaction`,
+else a top-level `transaction`), and only when it is `0x` and 64 hex characters; `payer` only
+when it is an address; `nonce` only when it is `0x` and 64 hex characters (an EIP-3009
+authorization nonce is bytes32). Anything else is left out, and a message that would name it
+reads as when the gateway sent none: for example, the advice to contact the gateway operator
+names the idempotency key instead of a transaction.
+
+An error message that the SDK adds a payment note to (the payment flag, the retry advice, the
+note about a paid pool stamp) is at most 4096 characters with its notes (#216). The notes show
+whole, and so do the parts the SDK adds before them: the network hint of a policy refusal, the
+`(price: …)` of a 402 and the Retry-After note of a 429. A longer message is cut, with `…`, at
+the end of the text before those parts, so it keeps its start. A `PaymentOutcomeError` keeps its guidance and the price whole, and the
+gateway's message after `Gateway: ` is cut to fit. A `StampError` that has such notes or parts
+adds the gateway's `detail.suggestion` after the message, as before, when the result fits.
+When it does not fit, or a note added later does not fit, the suggestion is cut to 1024
+characters and placed before those parts and the notes, and the text before it is cut. A
+`StampError` without payment notes or SDK parts (for example, an unpaid pool stamp error) still
+adds the suggestion after the message with no cap, as in 0.7.1 (#262).
+
 A failed request that carried a payment is not retried automatically. The one exception is a
 paid write answered with `IDEMPOTENCY_KEY_IN_PROGRESS` or `IDEMPOTENCY_UNAVAILABLE`, which is
 retried with the same Idempotency-Key (see X402PaymentConfig).
@@ -737,6 +791,29 @@ causes are:
   `UserRejectedRequestError`, and an ethers v6 error with code `ACTION_REJECTED` (#166),
   within the first 8 levels of the error's `cause` chain. Its reason in `refusals` is `'rejected in the wallet'`.
   `refusals` is empty if the SDK did not record which request was being signed.
+
+The message shows a value from the gateway's 402 only when it is well formed (#217): a network
+that `networkName()` accepts (shown as offered), a `payTo` or asset that is an address, an
+amount of 1 to 78 decimal digits, and a scheme, EIP-712 domain name or version, or transfer
+method that is a number or an ASCII string of at most 64 characters that starts with a letter or
+digit and contains only letters, digits, spaces, `.`, `_`, `-`, `(` and `)` (so a token name
+such as `"USD Coin (PoS)"` shows). Any other value shows as `?`. An empty asset or recipient
+shows as `(none)` in a reason, and as `?` in the per-option summary and in the wallet-rejection
+message.
+
+The refusal text the SDK builds is at most 4096 characters, the cap on gateway text in other
+errors. For a policy refusal (the per-option summary, or the re-check before signing), a longer
+text is cut with `…` before the network hint, so the message starts with
+`Payment refused before signing: ` and keeps the hint whole. The wallet-rejection message is
+capped the same way but has its own prefix, `Payment refused: `, as does the message for a 402
+with no readable requirements. A note that `upload()` appends afterwards, saying that the pool
+stamp was paid for, is counted in the cap (#216): the note and the network hint show whole, and
+the refusal text before them is cut to make room. The note names the stamp's transaction only when it is `0x` and
+64 hex characters.
+
+`error.refusals[].request` holds the gateway's offered values as received, not validated, and
+so does the `PaymentRequest` that `onBeforePayment` receives. Code that prints or logs them
+should treat them as untrusted input.
 
 ### PaymentConfigurationError
 
@@ -847,9 +924,17 @@ function verifySignature(
   signature: NotarySignature,
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string        // canonicalizeJsonText(responseText, ['data']),
+  canonicalData?: string,       // canonicalizeJsonText(responseText, ['data']),
                                 // or ['metadata', 'data'] for a wrapped response
-): { valid: boolean; dataHashValid: boolean; signerValid?: boolean; recoveredAddress?: string; error?: string };
+  expectedSignerSource?: 'option' | 'gateway'  // wording of the known-notary error only (#269)
+): {
+  valid: boolean;
+  dataHashValid: boolean;
+  signerValid?: boolean;
+  recoveredAddress?: string;
+  signerKnownAs?: KnownNotary; // 'production' | 'staging'
+  error?: string;
+};
 
 // Verify all signatures: anyValid = at least one valid (what download() reports);
 // allValid = at least one, and every one valid
@@ -857,7 +942,8 @@ function verifyAllSignatures(
   signatures: NotarySignature[],
   metadata: Pick<ProvenanceMetadata | DocumentMetadata, 'data'>,
   expectedSigner?: string,
-  canonicalData?: string
+  canonicalData?: string,
+  expectedSignerSource?: 'option' | 'gateway'  // wording of the known-notary error only (#269)
 ): { allValid: boolean; anyValid: boolean; results: SignatureCheck[] };
 
 // Verify data hash matches the document's data (hashed_fields ['data'] only)
