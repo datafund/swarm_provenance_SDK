@@ -13,6 +13,10 @@ name: Install from declared ranges
 #   pnpm-lock.yaml stays on disk unchanged, because
 #   tests/unit/x402-range.test.ts reads it.
 # - A failure shows only as a red run. Nothing else reports it.
+# - The pnpm.overrides in package.json still apply here, but not for users who
+#   install the package, so an override can hide a break users would see.
+# - A scheduled run tests the default branch (main: the released ranges). A
+#   manual run tests the branch chosen for it.
 #
 # GitHub disables scheduled workflows in a public repository after 60 days
 # without activity in the repository. Re-enable it under Actions.

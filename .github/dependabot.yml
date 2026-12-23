@@ -26,6 +26,11 @@ updates:
     # could raise the ranges users get: Dependabot updates every section a
     # package is in, peerDependencies included (viem), and the dependencies.
     versioning-strategy: "increase-if-necessary"
+    # The ignore rules and versioning-strategy apply to version updates only.
+    # Security updates ignore the options of an entry with target-branch and
+    # always target the default branch (main). They are off today. If they are
+    # turned on, their PRs against main may change @x402 versions or
+    # package.json ranges, so review those PRs by hand.
     ignore:
       # The @x402 versions are kept in step by hand: the lockfile pins the lower
       # bound of the peer range, and the peer range is widened only after the
