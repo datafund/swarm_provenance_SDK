@@ -1,0 +1,47 @@
+# Weekly version updates (#279). Feature work merges into development; main is
+# updated by release PRs, so every update targets development.
+# Minor and patch updates come as one grouped PR per ecosystem; each major
+# update comes as its own PR.
+version: 2
+updates:
+  # The actions in .github/workflows/. For a commit-SHA pin, Dependabot updates
+  # the SHA and the trailing version comment together.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "development"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # package.json and pnpm-lock.yaml (Dependabot's npm ecosystem handles pnpm).
+  - package-ecosystem: "npm"
+    directory: "/"
+    target-branch: "development"
+    schedule:
+      interval: "weekly"
+    # Change a package.json range only when the new version is outside it. So
+    # minor and patch updates change only pnpm-lock.yaml. The default strategy
+    # could raise the ranges users get: Dependabot updates every section a
+    # package is in, peerDependencies included (viem), and the dependencies.
+    versioning-strategy: "increase-if-necessary"
+    # The ignore rules and versioning-strategy apply to version updates only.
+    # Security updates ignore the options of an entry with target-branch and
+    # always target the default branch (main). They are off today. If they are
+    # turned on, their PRs against main may change @x402 versions or
+    # package.json ranges, so review those PRs by hand.
+    ignore:
+      # The @x402 versions are kept in step by hand: the lockfile pins the lower
+      # bound of the peer range, and the peer range is widened only after the
+      # ci.yml payment loop tests the new version (CLAUDE.md, "Dependencies for
+      # x402 mode"). tests/unit/x402-range.test.ts fails any other change.
+      # range-install.yml tests the highest versions the peer range allows.
+      - dependency-name: "@x402/*"
+      # viem is a peer dependency. A major update would change the peer range
+      # users get, which needs a decision, not an automatic PR.
+      - dependency-name: "viem"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-minor-and-patch:
+        update-types: ["minor", "patch"]
